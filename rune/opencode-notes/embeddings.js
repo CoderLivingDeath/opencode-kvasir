@@ -98,12 +98,33 @@ function createNotesEmbeddings(ctx, notes) {
                 reject(new Error("Notes embedding request timed out: " + method));
             }, timeoutMs);
             pending.set(id, { resolve, reject, timer });
-            const written = active.Write(JSON.stringify({ id, method, params: params || {} }) + "\n", false);
-            if (!written) {
-                clearTimeout(timer);
-                pending.delete(id);
-                reject(new Error("Could not write to notes embedding sidecar."));
-            }
+            const payload = JSON.stringify({ id, method, params: params || {} }) + "\n";
+            let attempts = 0;
+            const send = () => {
+                if (!pending.has(id)) return;
+                if (handle !== active || !active.Running()) {
+                    clearTimeout(timer);
+                    pending.delete(id);
+                    reject(new Error("Notes embedding sidecar is not running."));
+                    return;
+                }
+                let written = false;
+                try {
+                    written = active.Write(payload, false);
+                } catch {
+                    written = false;
+                }
+                if (written) return;
+                attempts++;
+                if (attempts >= 150) {
+                    clearTimeout(timer);
+                    pending.delete(id);
+                    reject(new Error("Could not write to notes embedding sidecar."));
+                    return;
+                }
+                setTimeout(send, 20);
+            };
+            send();
         });
     }
 
