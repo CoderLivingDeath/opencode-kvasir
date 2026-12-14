@@ -18,6 +18,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const noteBody = ctx.CreateEditor();
     const sourceTitle = ctx.CreateEditor();
     const sourceValue = ctx.CreateEditor();
+    const graphGroupQuery = ctx.CreateEditor();
 
     let scope;
     let view = "notes";
@@ -69,6 +70,29 @@ module.exports = plugin.defineWindow((ctx) => {
     let kanbanPreviewClock;
     let kanbanSnapClock;
     let kanbanLayoutLockUntil = 0;
+    let graphSimNodes = [];
+    let graphSimEdges = [];
+    let graphSimMap = new Map();
+    let graphSignature = "";
+    let graphHeat = 0;
+    let graphClock;
+    let graphDrag = null;
+    let graphPanDrag = null;
+    let graphZoom = 1;
+    let graphPanX = 0;
+    let graphPanY = 0;
+    let graphShowLabels = true;
+    let graphShowGhosts = true;
+    let graphShowArrows = false;
+    let graphLocalOnly = false;
+    let graphSettingsOpen = false;
+    let graphGravity = 6;
+    let graphRepulsion = 15;
+    let graphGroupColor = "accent";
+    let graphSurfaceId;
+    let graphViewport = { width: 320, height: 400 };
+    let graphNodeHits = [];
+    let graphPointerDrag = null;
     let kanbanReflow = { status: null, at: 0 };
     let kanbanSlotShift = null;
     const kanbanShiftTracks = new Map();
@@ -223,7 +247,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const target = notes.Get().notes.reduce((best, item) => (item.readAt || 0) > (best.readAt || 0) ? item : best, {});
         if ((target.readAt || 0) > appliedReading) {
             appliedReading = target.readAt;
-            if (!inScope(target, scope)) scope = target.project || null;
+            if (view !== "graph" && !inScope(target, scope)) scope = target.project || null;
             refreshReadClock();
         }
         const note = currentNote();
@@ -280,7 +304,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const perimeter = 2 * (width + height);
         if (perimeter <= 0) return [];
         // Same running border as the Board plugin: a short comet that stays visible on every edge.
-        const tail = Math.min(160, Math.max(16, perimeter / 3));
+        const tail = Math.min(70, perimeter / 6);
         const head = readPhase * perimeter;
         const clear = ui.hex("#00000000");
         const edges = [
@@ -300,7 +324,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 key: "read-beam",
                 pin: alongX ? { left: offset, top: 0 } : { left: 0, top: offset },
                 w: alongX ? tail : 2, h: alongX ? 2 : tail,
-                gradient: [clear, base, bright], angle,
+                gradient: [clear, base, "accent", bright, clear], angle,
             })]);
         }).filter(Boolean);
     }
@@ -677,12 +701,12 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function setView(next) {
-        if (next === view || (next !== "notes" && next !== "board" && next !== "sources")) return;
+        if (next === view || (next !== "notes" && next !== "board" && next !== "sources" && next !== "graph")) return;
         flush();
         view = next;
         const item = next === "sources"
             ? currentSource()
-            : ((next === "notes" || next === "board") && overlay ? currentNote() : null);
+            : ((next === "notes" || next === "board" || next === "graph") && overlay ? currentNote() : null);
         setSidebarOpen(!!item);
         changed.Fire();
     }
@@ -3080,7 +3104,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const entries = parts.props ? Object.entries(parts.props) : [];
         return ui.col({
             key: "note-preview", w: "full", grow: 1, minH: 140, scrollY: true,
-            pad: 10, fill: "bg-weak", border: "border-weak", radius: 8, clip: 8, gap: 8,
+            pad: 10, fill: "bg-base", border: "border-weak", radius: 8, clip: 8, gap: 8,
         }, [
             ...(entries.length ? [
                 ui.col({ key: "preview-props", w: "full", gap: 2 }, entries.map(([key, value]) =>
@@ -3213,7 +3237,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 ? renderPreview()
                 : ui.col({
                     key: "note-body-frame", w: "full", pad: 6,
-                    fill: "bg-weak", border: "border-weak", radius: 8, clip: 8,
+                    fill: "bg-base", border: "border-weak", radius: 8, clip: 8,
                 }, [ui.field({
                     key: "note-body", editor: noteBody, label: "Note", placeholder: "Write Markdown…",
                     multiline: true, variant: "bare", w: "full", minH: 120, keys: ["Escape"],
@@ -3279,9 +3303,596 @@ module.exports = plugin.defineWindow((ctx) => {
         ]);
     }
 
+    function graphForces() {
+        return { center: graphGravity * 0.001, repel: graphRepulsion * 100, link: 0.022, distance: 118 };
+    }
+
+    function graphGroupsOf(data = notes.Get()) {
+        return Array.isArray(data.graphGroups) ? data.graphGroups : [];
+    }
+
+    function setGraphGroups(groups) {
+        notes.Set({ ...notes.Get(), graphGroups: groups });
+        changed.Fire();
+    }
+
+    function addGraphGroup() {
+        const query = String(graphGroupQuery.Text() || "").trim();
+        if (!query) return;
+        setGraphGroups([...graphGroupsOf(), { id: System.RandomId(), query, color: graphGroupColor }]);
+        graphGroupQuery.SetText("");
+        changed.Fire();
+    }
+
+    function removeGraphGroup(id) {
+        setGraphGroups(graphGroupsOf().filter((group) => group.id !== id));
+    }
+
+    function graphGroupColorFor(note) {
+        if (!note) return null;
+        const haystack = (String(note.title || "") + "\n" + String(note.body || "")).toLowerCase();
+        const group = graphGroupsOf().find((item) => item.query && haystack.includes(String(item.query).toLowerCase()));
+        return group ? group.color : null;
+    }
+
+    function stepGraphGravity(delta) {
+        graphGravity = Math.max(0, Math.min(20, graphGravity + delta));
+        reheatGraph(1);
+        changed.Fire();
+    }
+
+    function stepGraphRepulsion(delta) {
+        graphRepulsion = Math.max(1, Math.min(40, graphRepulsion + delta));
+        reheatGraph(1);
+        changed.Fire();
+    }
+
+    function startGraphSim() {
+        if (graphClock || view !== "graph") return;
+        graphClock = task.spawn(async () => {
+            await task.wait(1 / 60);
+            while (view === "graph" && graphHeat > 0.002 && graphSimNodes.length) {
+                stepGraphSim();
+                changed.Fire();
+                await task.wait(1 / 60);
+            }
+            graphClock = undefined;
+        });
+    }
+
+    function stepGraphSim() {
+        const nodes = graphSimNodes;
+        const forces = graphForces();
+        const alpha = Math.max(0.1, graphHeat);
+        for (const node of nodes) {
+            if (node.fixed) { node.vx = 0; node.vy = 0; continue; }
+            node.vx -= node.x * forces.center * alpha;
+            node.vy -= node.y * forces.center * alpha;
+        }
+        for (let i = 0; i < nodes.length; i++) {
+            for (let j = i + 1; j < nodes.length; j++) {
+                const a = nodes[i];
+                const b = nodes[j];
+                let dx = b.x - a.x;
+                let dy = b.y - a.y;
+                let dist = Math.hypot(dx, dy);
+                if (dist < 0.01) { dx = i - j || 1; dy = 1; dist = Math.hypot(dx, dy); }
+                const extra = dist < 74 ? (74 - dist) * 0.06 : 0;
+                const force = (forces.repel / (dist * dist) + extra) * alpha;
+                const ox = dx / dist * force;
+                const oy = dy / dist * force;
+                if (!a.fixed) { a.vx -= ox; a.vy -= oy; }
+                if (!b.fixed) { b.vx += ox; b.vy += oy; }
+            }
+        }
+        for (const edge of graphSimEdges) {
+            const a = graphSimMap.get(edge.from);
+            const b = graphSimMap.get(edge.to);
+            if (!a || !b) continue;
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const dist = Math.hypot(dx, dy) + 0.01;
+            const force = (dist - forces.distance) * forces.link * alpha;
+            const ox = dx / dist * force;
+            const oy = dy / dist * force;
+            if (!a.fixed) { a.vx += ox; a.vy += oy; }
+            if (!b.fixed) { b.vx -= ox; b.vy -= oy; }
+        }
+        let motion = 0;
+        for (const node of nodes) {
+            if (node.fixed) continue;
+            node.vx *= 0.78;
+            node.vy *= 0.78;
+            node.x += node.vx;
+            node.y += node.vy;
+            motion += Math.abs(node.vx) + Math.abs(node.vy);
+        }
+        graphHeat = Math.max(0, graphHeat * 0.97 - 0.0015);
+        if (motion < 0.04 && !graphDrag) graphHeat = 0;
+    }
+
+    function reheatGraph(amount = 0.85) {
+        graphHeat = Math.max(graphHeat, amount);
+        startGraphSim();
+    }
+
+    function graphSurfaceImage() {
+        if (graphSurfaceId === undefined) {
+            try {
+                graphSurfaceId = Images.FromRgba(new Uint8Array([0, 0, 0, 0]), 1, 1);
+            } catch {
+                graphSurfaceId = null;
+            }
+        }
+        return graphSurfaceId;
+    }
+
+    function graphPointerDown(event) {
+        if (event.button !== "left" && event.button !== "middle") return;
+        let hit = null;
+        let best = Infinity;
+        for (const node of graphNodeHits) {
+            const dist = Math.hypot(event.x - node.x, event.y - node.y);
+            if (dist <= node.radius && dist < best) {
+                best = dist;
+                hit = node;
+            }
+        }
+        if (hit && !hit.missing) {
+            const node = graphSimMap.get(hit.id);
+            if (node) {
+                node.fixed = true;
+                graphPointerDrag = { kind: "node", id: hit.id, sx: event.x, sy: event.y, nx: node.x, ny: node.y, moved: false };
+                changed.Fire();
+                return;
+            }
+        }
+        if (event.button === "middle" || event.button === "left") {
+            graphPointerDrag = { kind: "pan", sx: event.x, sy: event.y, px: graphPanX, py: graphPanY, moved: false };
+        }
+    }
+
+    function graphPointerMove(event) {
+        const drag = graphPointerDrag;
+        if (!drag) return;
+        const dx = event.x - drag.sx;
+        const dy = event.y - drag.sy;
+        if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+        drag.moved = true;
+        if (drag.kind === "node") {
+            const node = graphSimMap.get(drag.id);
+            if (!node) return;
+            node.fixed = true;
+            node.x = drag.nx + dx / graphZoom;
+            node.y = drag.ny + dy / graphZoom;
+            node.vx = 0;
+            node.vy = 0;
+            reheatGraph(0.75);
+        } else {
+            graphPanX = drag.px + dx;
+            graphPanY = drag.py + dy;
+        }
+        changed.Fire();
+    }
+
+    function graphPointerUp() {
+        const drag = graphPointerDrag;
+        graphPointerDrag = null;
+        if (!drag) return;
+        if (drag.kind === "node") {
+            const node = graphSimMap.get(drag.id);
+            if (node) node.fixed = false;
+            if (!drag.moved) openNote(drag.id, "note");
+            else reheatGraph(0.65);
+            changed.Fire();
+        } else if (drag.moved) {
+            changed.Fire();
+        }
+    }
+
+    function graphWheel(event) {
+        const factor = Math.exp((event.dy || 0) * 0.0015);
+        if (!Number.isFinite(factor) || factor === 1) return;
+        const oldZoom = graphZoom;
+        const nextZoom = Math.max(0.35, Math.min(3.2, Math.round(oldZoom * factor * 1000) / 1000));
+        if (nextZoom === oldZoom) return;
+        const view = graphViewport;
+        const wx = (event.x - (view.width / 2 + graphPanX)) / oldZoom;
+        const wy = (event.y - (view.height / 2 + graphPanY)) / oldZoom;
+        graphZoom = nextZoom;
+        graphPanX = event.x - view.width / 2 - wx * nextZoom;
+        graphPanY = event.y - view.height / 2 - wy * nextZoom;
+        changed.Fire();
+    }
+
+    function graphNodeGesture(event, id) {
+        const node = graphSimMap.get(id);
+        if (!node) return;
+        if (event.phase === "down") {
+            node.fixed = true;
+            graphDrag = { id, startX: node.x, startY: node.y, active: false };
+            return;
+        }
+        if (!graphDrag || graphDrag.id !== id) return;
+        if (event.phase === "up") {
+            const active = graphDrag.active;
+            graphDrag = null;
+            node.fixed = false;
+            if (!active) openNote(id, "note");
+            else reheatGraph(0.65);
+            changed.Fire();
+            return;
+        }
+        if (event.cancelled) {
+            graphDrag = null;
+            node.fixed = false;
+            changed.Fire();
+            return;
+        }
+        const dx = (event.dx || 0) / graphZoom;
+        const dy = (event.dy || 0) / graphZoom;
+        if (!graphDrag.active && Math.abs(dx) + Math.abs(dy) < 4) return;
+        graphDrag.active = true;
+        node.x = graphDrag.startX + dx;
+        node.y = graphDrag.startY + dy;
+        node.vx = 0;
+        node.vy = 0;
+        reheatGraph(0.75);
+        changed.Fire();
+    }
+
+    function graphPanGesture(event) {
+        if (event.phase === "down") {
+            graphPanDrag = { x: graphPanX, y: graphPanY, dx: event.dx || 0, dy: event.dy || 0 };
+            return;
+        }
+        if (!graphPanDrag) return;
+        if (event.cancelled) { graphPanDrag = null; return; }
+        graphPanX = graphPanDrag.x + (event.dx || 0) - graphPanDrag.dx;
+        graphPanY = graphPanDrag.y + (event.dy || 0) - graphPanDrag.dy;
+        if (event.phase === "up") graphPanDrag = null;
+        changed.Fire();
+    }
+
+    function zoomGraph(delta) {
+        graphZoom = Math.max(0.45, Math.min(2.4, Math.round((graphZoom + delta) * 100) / 100));
+        changed.Fire();
+    }
+
+
+
+    function renderGraph(graphWidth, viewHeight) {
+        const scopeNow = activeScope();
+        const data = notes.Get();
+        const allNotes = data.notes.filter((note) => !note.deletedAt);
+        const scopeNotes = allNotes.filter((note) => inScope(note, scopeNow));
+        const anchor = graphLocalOnly && noteId ? allNotes.find((note) => note.id === noteId) : null;
+        const baseNotes = scopeNotes;
+        if (!scopeNotes.length) {
+            graphSimNodes = [];
+            graphSimEdges = [];
+            graphSimMap = new Map();
+            graphSignature = "";
+            return ui.col({ key: "note-graph-empty", w: "full", grow: 1, minH: 0, align: "center", justify: "center" }, [
+                weak("No notes in this scope"),
+            ]);
+        }
+        const columns = columnsOf(data);
+        const byTitle = new Map();
+        const byId = new Map();
+        for (const note of baseNotes) {
+            const title = String(note.title || "").trim().toLowerCase();
+            if (title && !byTitle.has(title)) byTitle.set(title, note.id);
+            byId.set(note.id, note);
+        }
+        let nodeInfo = new Map();
+        for (const note of baseNotes) {
+            nodeInfo.set(note.id, { id: note.id, note, title: note.title || "Untitled note", missing: false });
+        }
+        let edges = [];
+        const seen = new Set();
+        const addEdge = (from, to) => {
+            if (!from || !to || from === to) return;
+            const key = [from, to].sort().join("|");
+            if (seen.has(key)) return;
+            seen.add(key);
+            edges.push({ from, to });
+        };
+        for (const note of baseNotes) {
+            const text = String(note.body || "");
+            const wiki = /\[\[([^\]\n]+)\]\]/g;
+            let match;
+            while ((match = wiki.exec(text))) {
+                const raw = match[1].trim();
+                const target = byTitle.get(raw.toLowerCase());
+                if (target) addEdge(note.id, target);
+                else if (raw && graphShowGhosts) {
+                    const id = "missing:" + raw.toLowerCase();
+                    if (!nodeInfo.has(id)) nodeInfo.set(id, { id, note: null, title: raw, missing: true });
+                    addEdge(note.id, id);
+                }
+            }
+            const direct = /notes:([^)\s]+)/g;
+            while ((match = direct.exec(text))) {
+                const target = decodeURIComponent(match[1]);
+                if (byId.has(target)) addEdge(note.id, target);
+            }
+        }
+        const localNodes = new Set();
+        if (graphLocalOnly && anchor && nodeInfo.has(anchor.id)) {
+            localNodes.add(anchor.id);
+            for (const edge of edges) {
+                if (edge.from === anchor.id) localNodes.add(edge.to);
+                if (edge.to === anchor.id) localNodes.add(edge.from);
+            }
+        }
+        const hasLocal = localNodes.size > 0;
+        const signature = [scopeNow, graphShowGhosts].join("|")
+            + "|" + [...nodeInfo.values()].map((node) => node.id + ":" + node.title).join(",")
+            + "|" + edges.map((edge) => edge.from + ">" + edge.to).join(",");
+        if (signature !== graphSignature) {
+            graphSignature = signature;
+            const previous = graphSimMap;
+            const count = nodeInfo.size;
+            const nextNodes = [];
+            let index = 0;
+            for (const node of nodeInfo.values()) {
+                const old = previous.get(node.id);
+                if (old) {
+                    nextNodes.push({ id: node.id, x: old.x, y: old.y, vx: 0, vy: 0, fixed: false });
+                } else {
+                    const angle = index * 2.399963 + 0.4;
+                    const radius = 70 + Math.sqrt(Math.max(1, count)) * 36;
+                    const seed = [...node.id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 26;
+                    nextNodes.push({
+                        id: node.id,
+                        x: Math.cos(angle) * (radius + seed),
+                        y: Math.sin(angle) * (radius + seed) * 0.72,
+                        vx: 0, vy: 0, fixed: false,
+                    });
+                }
+                index++;
+            }
+            graphSimNodes = nextNodes;
+            graphSimEdges = edges.map((edge) => ({ from: edge.from, to: edge.to }));
+            graphSimMap = new Map(nextNodes.map((node) => [node.id, node]));
+            graphHeat = 1;
+            startGraphSim();
+        } else {
+            graphSimEdges = edges.map((edge) => ({ from: edge.from, to: edge.to }));
+            if (graphHeat > 0.002) startGraphSim();
+        }
+        const degrees = new Map();
+        for (const edge of edges) {
+            degrees.set(edge.from, (degrees.get(edge.from) || 0) + 1);
+            degrees.set(edge.to, (degrees.get(edge.to) || 0) + 1);
+        }
+        const width = Math.max(260, graphWidth || 320);
+        const height = Math.max(260, Math.round((viewHeight || 760) - 124));
+        graphViewport = { width, height };
+        graphNodeHits = [];
+        const centerX = width / 2 + graphPanX;
+        const centerY = height / 2 + graphPanY;
+        const zoom = graphZoom;
+        const nodeScale = Math.max(0.72, Math.min(1.5, Math.sqrt(zoom)));
+        const toScreen = (node) => ({ x: centerX + node.x * zoom, y: centerY + node.y * zoom });
+        const edgeBoxes = [];
+        const arrowSize = 7;
+        graphSimEdges.forEach((edge) => {
+            const a = graphSimMap.get(edge.from);
+            const b = graphSimMap.get(edge.to);
+            if (!a || !b) return;
+            const pa = toScreen(a);
+            const pb = toScreen(b);
+            const dx = pb.x - pa.x;
+            const dy = pb.y - pa.y;
+            const length = Math.hypot(dx, dy);
+            if (length < 1) return;
+            const angle = Math.atan2(dy, dx);
+            const highlighted = edge.from === noteId || edge.to === noteId;
+            const localEdge = !hasLocal || (localNodes.has(edge.from) && localNodes.has(edge.to));
+            const color = highlighted ? "accent" : "status-info";
+            const opacity = highlighted ? 0.8 : localEdge ? 0.38 : 0.1;
+            edgeBoxes.push(ui.box({
+                key: "graph-edge-" + edge.from + "-" + edge.to,
+                pin: { left: (pa.x + pb.x) / 2 - length / 2, top: (pa.y + pb.y) / 2 - 0.5 },
+                w: length, h: 1, fill: color, rotate: angle * 180 / Math.PI, opacity,
+            }));
+            if (graphShowArrows) {
+                const ux = dx / length;
+                const uy = dy / length;
+                for (const side of [-1, 1]) {
+                    const a2 = angle + Math.PI + side * 0.45;
+                    const ax = pb.x + Math.cos(a2) * arrowSize;
+                    const ay = pb.y + Math.sin(a2) * arrowSize;
+                    const mx = (pb.x + ax) / 2;
+                    const my = (pb.y + ay) / 2;
+                    edgeBoxes.push(ui.box({
+                        key: "graph-arrow-" + edge.from + "-" + edge.to + "-" + side,
+                        pin: { left: mx - arrowSize / 2, top: my - 0.5 },
+                        w: arrowSize, h: 1, fill: color, rotate: Math.atan2(ay - pb.y, ax - pb.x) * 180 / Math.PI, opacity,
+                    }));
+                }
+                void ux; void uy;
+            }
+        });
+        const nodeBoxes = [];
+        for (const info of nodeInfo.values()) {
+            const sim = graphSimMap.get(info.id);
+            if (!sim) continue;
+            const at = toScreen(sim);
+            const degree = degrees.get(info.id) || 0;
+            const radius = Math.round((info.missing ? 5 : 7 + Math.min(6, degree * 1.6)) * nodeScale);
+            const active = !info.missing && info.id === noteId;
+            const dim = hasLocal && !localNodes.has(info.id);
+            const read = info.note ? readFade(info.note) : 0;
+            const column = info.note ? columns.find((item) => item.id === noteColumn(info.note, columns)) : null;
+            const groupColor = info.note ? graphGroupColorFor(info.note) : null;
+            const fill = info.missing ? "bg-base" : groupColor || (active ? "accent" : (column && column.color) || "accent");
+            const hit = Math.max(radius * 2, 24);
+            graphNodeHits.push({ id: info.id, x: at.x, y: at.y, radius: Math.max(10, radius + 6), missing: info.missing });
+            if (read > 0.01 && !info.missing) {
+                const ring = radius + 6;
+                const side = ring * 2;
+                const edgeRadius = Math.min(12, Math.round(side * 0.27));
+                nodeBoxes.push(ui.box({
+                    key: "graph-read-" + info.id, pin: { left: at.x - ring, top: at.y - ring }, w: side, h: side,
+                    radius: edgeRadius, clip: edgeRadius, border: "accent", borderWidth: 1,
+                    opacity: dim ? read * 0.25 : read,
+                }, App.ReducedMotion() ? [] : readBorder(side, side)));
+            }
+            nodeBoxes.push(ui.col({
+                key: "graph-node-" + info.id,
+                pin: { left: at.x - hit / 2, top: at.y - hit / 2 }, w: hit, h: hit,
+                align: "center", justify: "center",
+                cursor: info.missing ? "default" : "grab",
+                role: info.missing ? undefined : "button", focusable: !info.missing,
+                label: info.missing ? info.title + " (missing)" : info.title,
+                keys: info.missing ? undefined : ["Enter", "Space"],
+                onKey: info.missing ? undefined : () => openNote(info.id, "note"),
+                onDrag: info.missing ? undefined : (event) => graphNodeGesture(event, info.id),
+            }, [
+                ui.box({
+                    key: "graph-dot-" + info.id, w: radius * 2, h: radius * 2,
+                    radius, clip: radius, fill,
+                    border: info.missing ? "border-weak" : active ? "text-strong" : "border-base", borderWidth: 1,
+                    opacity: dim ? 0.22 : info.missing ? 0.65 : 1,
+                    hover: info.missing ? undefined : active ? "accent" : "surface-hover", hoverTransition: 0.12,
+                }),
+            ]));
+            if (graphShowLabels) {
+                nodeBoxes.push(ui.frame({
+                    key: "graph-label-" + info.id, pin: { left: at.x - 70, top: at.y + radius + 3 }, w: 140, h: 16,
+                    direction: "row", align: "center", justify: "center", opacity: dim ? 0.25 : 1,
+                }, [ui.text(info.title, {
+                    size: Math.round(11 * Math.min(1.2, nodeScale)), w: "full", truncate: true,
+                    textAlign: "center",
+                    color: dim || info.missing ? "text-weaker" : read > 0.01 ? "accent" : active ? "text-strong" : "text-base",
+                    weight: active || read > 0.01 ? "medium" : "regular",
+                })]));
+            }
+        }
+        return ui.col({ key: "note-graph-wrap", w: "full", grow: 1, minH: 0, gap: 0 }, [
+            ui.frame({
+                key: "note-graph", direction: "box", w: "full", grow: 1, minH: 220, shrink: false,
+                fill: "bg-base", border: "border-weak", radius: 8, clip: true,
+            }, [
+                ...(nodeInfo.size ? [
+                    ui.col({
+                        key: "graph-bg", pin: { left: 0, top: 0, right: 0, bottom: 0 },
+                        fill: "bg-base", onDrag: graphPanGesture,
+                    }, []),
+                    ...edgeBoxes,
+                    ...nodeBoxes,
+                    ...(graphSurfaceImage() ? [ui.surface({
+                        key: "graph-surface", image: graphSurfaceImage(), fit: "fill",
+                        pin: { left: 0, top: 0, right: 0, bottom: 0 },
+                        onScroll: graphWheel,
+                        onPointerDown: graphPointerDown,
+                        onPointerMove: graphPointerMove,
+                        onPointerUp: graphPointerUp,
+                    })] : []),
+                ] : [
+                    ui.col({ key: "graph-local-empty", w: "full", h: "full", align: "center", justify: "center" }, [
+                        weak("Open a note to see its local graph"),
+                    ]),
+                ]),
+                ui.text(nodeInfo.size + (nodeInfo.size === 1 ? " node · " : " nodes · ") + edges.length + (edges.length === 1 ? " link" : " links"), {
+                    key: "graph-count", pin: { left: 10, top: 10 }, size: 10, color: "text-weaker",
+                }),
+                ui.row({
+                    key: "graph-tools", pin: { right: 8, top: 8 }, align: "center", gap: 2, shrink: false,
+                    fill: "bg-weak", border: "border-weak", radius: 6, px: 3, py: 2,
+                }, [
+                    button("⚙", () => { graphSettingsOpen = !graphSettingsOpen; changed.Fire(); }, {
+                        key: "graph-settings", label: "Graph settings", help: "Graph settings", variant: "ghost",
+                        pressed: graphSettingsOpen,
+                    }),
+                    button("−", () => zoomGraph(-0.2), { label: "Zoom out", variant: "ghost" }),
+                    ui.text(Math.round(graphZoom * 100) + "%", { size: 10, color: "text-weaker", tabular: true }),
+                    button("+", () => zoomGraph(0.2), { label: "Zoom in", variant: "ghost" }),
+                    button("Reset", () => { graphZoom = 1; graphPanX = 0; graphPanY = 0; changed.Fire(); }, { variant: "ghost" }),
+                ]),
+                ...(graphSettingsOpen ? [ui.col({
+                    key: "graph-settings-panel", pin: { right: 8, top: 42 }, w: 248, maxH: 430,
+                    scrollY: true, fill: "bg-base", border: "border-weak", radius: 8,
+                    shadow: "floating", raise: true, pad: 10, gap: 6,
+                }, [
+                    ui.row({ align: "center", w: "full" }, [
+                        ui.text("Graph settings", { size: 12, weight: "semibold", grow: 1, minW: 0, truncate: true }),
+                        button("×", () => { graphSettingsOpen = false; changed.Fire(); }, { label: "Close graph settings", variant: "ghost" }),
+                    ]),
+                    ui.checkbox({
+                        text: "Labels", checked: graphShowLabels,
+                        onChange: (event) => { graphShowLabels = !!event.checked; changed.Fire(); },
+                    }),
+                    ui.checkbox({
+                        text: "Missing links", checked: graphShowGhosts,
+                        onChange: (event) => { graphShowGhosts = !!event.checked; changed.Fire(); },
+                    }),
+                    ui.checkbox({
+                        text: "Arrows", checked: graphShowArrows,
+                        onChange: (event) => { graphShowArrows = !!event.checked; changed.Fire(); },
+                    }),
+                    ui.checkbox({
+                        text: "Local graph", checked: graphLocalOnly,
+                        onChange: (event) => { graphLocalOnly = !!event.checked; changed.Fire(); },
+                    }),
+                    ui.divider(),
+                    ui.text("Forces", { size: 10, color: "text-weaker", w: "full" }),
+                    ui.row({ align: "center", gap: 4, w: "full" }, [
+                        ui.text("Gravity", { size: 11, color: "text-base", grow: 1, minW: 0, truncate: true }),
+                        button("−", () => stepGraphGravity(-1), { key: "graph-gravity-minus", label: "Less gravity", variant: "ghost" }),
+                        ui.text(String(graphGravity), { size: 11, color: "text-weak", w: 22, tabular: true, textAlign: "center" }),
+                        button("+", () => stepGraphGravity(1), { key: "graph-gravity-plus", label: "More gravity", variant: "ghost" }),
+                    ]),
+                    ui.row({ align: "center", gap: 4, w: "full" }, [
+                        ui.text("Repulsion", { size: 11, color: "text-base", grow: 1, minW: 0, truncate: true }),
+                        button("−", () => stepGraphRepulsion(-1), { key: "graph-repel-minus", label: "Less repulsion", variant: "ghost" }),
+                        ui.text(String(graphRepulsion), { size: 11, color: "text-weak", w: 22, tabular: true, textAlign: "center" }),
+                        button("+", () => stepGraphRepulsion(1), { key: "graph-repel-plus", label: "More repulsion", variant: "ghost" }),
+                    ]),
+                    ui.divider(),
+                    ui.text("Groups", { size: 10, color: "text-weaker", w: "full" }),
+                    ...(graphGroupsOf(data).length ? graphGroupsOf(data).map((group) => ui.row({
+                        key: "graph-group-" + group.id, align: "center", gap: 4, w: "full",
+                    }, [
+                        ui.box({ w: 8, h: 8, radius: 4, fill: group.color || "accent", shrink: false }),
+                        ui.text(group.query, { size: 11, color: "text-base", grow: 1, minW: 0, truncate: true }),
+                        button("×", () => removeGraphGroup(group.id), { label: "Remove group " + group.query, variant: "ghost" }),
+                    ])) : [ui.text("No groups yet.", { size: 10, color: "text-weaker", w: "full" })]),
+                    ui.field({
+                        key: "graph-group-query", editor: graphGroupQuery, label: "Group query",
+                        placeholder: "Text or #tag", size: "small", w: "full", keys: ["Escape"],
+                    }),
+                    ui.row({ align: "center", gap: 4, w: "full" }, [
+                        ui.select({
+                            key: "graph-group-color", label: "Group color", maxW: 104, value: graphGroupColor,
+                            options: [
+                                { value: "accent", label: "Accent" },
+                                { value: "status-success", label: "Green" },
+                                { value: "status-warning", label: "Amber" },
+                                { value: "status-danger", label: "Red" },
+                                { value: "status-info", label: "Blue" },
+                                { value: "text-weak", label: "Gray" },
+                            ],
+                            onChange: (event) => { graphGroupColor = event.value; changed.Fire(); },
+                        }),
+                        ui.spacer(),
+                        button("Add", addGraphGroup, { key: "graph-group-add", label: "Add group", icon: "plus", variant: "neutral" }),
+                    ]),
+                    ui.text("Groups color notes whose title or text contains the query.", {
+                        size: 10, color: "text-weaker", w: "full", wrap: true,
+                    }),
+                ])] : []),
+            ]),
+        ]);
+    }
+
     function render(appView, props) {
         changed.Version();
         const width = props.width || 420;
+        const viewHeight = props.height || 760;
         const narrow = width < 600;
         const listText = query();
         const scopeNow = activeScope();
@@ -3309,12 +3920,10 @@ module.exports = plugin.defineWindow((ctx) => {
         const pageMainWidth = showSidebar
             ? (wideSidebar
                 ? Math.max(140, fullWidth - (fullWidth - wideListTarget) * sidebarPhase)
-                : Math.max(0, fullWidth - sidebarSize * sidebarPhase))
+                : Math.max(0, fullWidth - (sidebarSize + 10) * sidebarPhase))
             : fullWidth;
         const sideGap = showSidebar ? 10 * sidebarPhase : 0;
-        const sideWidth = showSidebar
-            ? (wideSidebar ? Math.max(0, fullWidth - pageMainWidth - sideGap) : Math.max(0, sidebarSize * sidebarPhase))
-            : 0;
+        const sideWidth = showSidebar ? Math.max(0, fullWidth - pageMainWidth - sideGap) : 0;
         const listWidth = wideSidebar ? Math.max(140, pageMainWidth - 2) : fullWidth;
         const rowWidth = Math.max(140, listWidth - 2);
         const treeIndent = (depth) => Math.min(depth * 14, Math.max(0, Math.floor(listWidth * 0.45)));
@@ -3439,7 +4048,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const sidebarContent = sourceMode
             ? (activeSource ? renderSource(activeSource, true) : null)
             : (sidebarNote ? (detailMode === "task" ? renderTask(sidebarNote, true) : renderNote(sidebarNote, true)) : null);
-        const main = view === "board" ? boardMain : list;
+        const main = view === "board" ? boardMain : view === "graph" ? renderGraph(pageMainWidth, viewHeight) : list;
         const pageMain = ui.box({ key: "page-main", w: pageMainWidth, shrink: false, minW: 0, h: "full" }, [main]);
         const content = ui.row({ key: "page-docked", w: "full", grow: 1, minH: 0, gap: sideGap }, [
             pageMain,
@@ -3468,6 +4077,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 button("Notes", () => setView("notes"), { pressed: view === "notes", variant: view === "notes" ? "primary" : "ghost", icon: "note" }),
                 button("Sources", () => setView("sources"), { pressed: view === "sources", variant: view === "sources" ? "primary" : "ghost", icon: "folder" }),
                 button("Board", () => setView("board"), { pressed: view === "board", variant: view === "board" ? "primary" : "ghost", icon: "board" }),
+                button("Graph", () => setView("graph"), { pressed: view === "graph", variant: view === "graph" ? "primary" : "ghost", icon: "kiln-graph" }),
                 ui.spacer(),
                 ui.select({
                     key: "notes-scope", label: "Scope", maxW: 180, value: activeScope() || "global",
@@ -3477,7 +4087,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     key: "board-menu", label: "Create", help: "New item", menuTrigger: true, variant: "ghost",
                 }),
             ]),
-            ui.box({ key: "notes-layout-rule", w: "full", h: 1, shrink: false, fill: "border-weak", mb: 8 }),
+            ui.box({ key: "notes-layout-rule", w: "full", h: 1, shrink: false, fill: "border-weak", mb: view === "board" ? 8 : 0 }),
 
             ...(view === "board" ? [
                 ui.row({ key: "notes-layout", align: "center", gap: 6, w: "full", mb: 8, layout: !App.ReducedMotion() }, [

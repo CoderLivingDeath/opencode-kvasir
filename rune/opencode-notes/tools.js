@@ -34,7 +34,7 @@ const definitions = {
     list: ["List notes in the user's Rune Notes panel. Returns summaries; use notes_get for the full Markdown body.", {
         scope, project_directory: project, query: string,
     }, []],
-    get: ["Read one note's Markdown body and its attached sources. The Notes panel shows read scopefilter.", { note_id: string }, ["note_id"]],
+    get: ["Read one note's Markdown body and its attached sources. The Notes panel shows read graphnormal.", { note_id: string }, ["note_id"]],
     create: ["Create a note. Defaults to the calling session's project; pass scope \"global\" or project_directory \"\" for a shared note.", {
         title: { type: "string", minLength: 1 }, body: { type: "string", description: "Markdown body. Omit to start from the task template (assignee, dates, priority, labels)." },
         scope, project_directory: project, folder_id: folderId,
