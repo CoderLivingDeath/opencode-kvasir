@@ -1,0 +1,13 @@
+{
+  "name": "opencode-notes-sidecar",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/index.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "@lancedb/lancedb": "^0.42.1"
+  }
+}

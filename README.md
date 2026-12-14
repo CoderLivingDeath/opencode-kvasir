@@ -53,8 +53,33 @@
 | `notes_field_create` | Создать пользовательское поле |
 | `notes_field_update` | Изменить поле: label, type, options, show, colors |
 | `notes_field_remove` | Удалить пользовательское поле |
+| `notes_semantic_search` | Семантический поиск по заметкам через локальный LanceDB-индекс (гибрид vector + FTS) |
+| `notes_index_status` | Статус локального индекса: модель, размерность, строки, заметки |
+| `notes_reindex` | Пересобрать индекс эмбеддингов для всех заметок |
 
 По умолчанию инструменты видят глобальные заметки плюс заметки папки вызывающей сессии. Отключаются в Settings → Notes.
+
+## Семантический поиск (LanceDB)
+
+Эмбеддинги и поиск живут в отдельном **Bun/TS-сайдкаре** `sidecar/` (без Python). Плагин запускает его через `Process.Spawn` и общается NDJSON-RPC по stdin/stdout.
+
+- Модель: `onnx-community/embeddinggemma-300m-ONNX` (768 измерений, `q8`, мультиязычная, локально через `@huggingface/transformers`).
+- Хранилище: LanceDB в `%LOCALAPPDATA%\opencode-notes\lancedb` (таблица `note_chunks_v1`), кэш модели в `%LOCALAPPDATA%\opencode-notes\models`.
+- Поиск гибридный: векторный LanceDB + FTS по `chunk_text`, слияние RRF, дедуп по 2 чанка на заметку.
+- Синхронизация инкрементальная по SHA-256 хэшу заметки: меняются только изменённые/удалённые заметки; перед поиском выполняется автоматический `sync`.
+
+Установка сайдкара:
+
+```powershell
+cd sidecar
+bun install
+```
+
+По умолчанию плагин ищет сайдкар в `C:\repos\opencode-notes\sidecar` и Bun в `C:\Users\NAEug\AppData\Roaming\npm\node_modules\bun\bin\bun.exe`; переопределить можно переменными окружения `NOTES_SIDECAR_DIR` и `NOTES_BUN`. Первый запуск скачает модель (~300 МБ) в кэш.
+
+Переменные сайдкара: `NOTES_EMBED_DB` (папка LanceDB), `NOTES_EMBED_TABLE` (имя таблицы), `NOTES_MODEL_CACHE`, `NOTES_EMBED_DTYPE` (`q8`/`q4`/`fp32`), `NOTES_EMBED_FAKE=1` (тестовый bag-of-words эмбеддер).
+
+Тесты сайдкара: `cd sidecar && bun test`.
 
 ## Данные
 
@@ -62,4 +87,4 @@
 
 ## Обновление
 
-Скопировать изменённые `init.js`, `model.js`, `tools.js` в папку плагина. Rune подхватит их при сохранении; при старом интерфейсе — перезапустить Rune из трея.
+Скопировать изменённые `init.js`, `model.js`, `tools.js`, `embeddings.js` в папку плагина. Rune подхватит их при сохранении; при старом интерфейсе — перезапустить Rune из трея.

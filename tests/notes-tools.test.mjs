@@ -49,6 +49,7 @@ const session = { directory: "C:/work/app" };
 const call = (name, args = {}, context = session) => registered["notes_" + name].call(args, context);
 
 assert.ok(registered.notes_list && registered.notes_get, "tools are registered");
+assert.ok(registered.notes_semantic_search && registered.notes_index_status && registered.notes_reindex, "semantic tools are registered");
 
 const projectNote = call("create", { title: "Project note", body: "alpha" });
 assert.equal(projectNote.scope, "C:/work/app");

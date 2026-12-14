@@ -1,4 +1,5 @@
 const { columnsOf, fieldsOf, noteColumn, nextOrder, normProject, notePreview, noteTemplate, nextTimestamp, setNoteProp } = require("./model");
+const { createNotesEmbeddings } = require("./embeddings");
 
 const string = { type: "string" };
 const scope = {
@@ -34,7 +35,7 @@ const definitions = {
     list: ["List notes in the user's Rune Notes panel. Returns summaries; use notes_get for the full Markdown body.", {
         scope, project_directory: project, query: string,
     }, []],
-    get: ["Read one note's Markdown body and its attached sources. The Notes panel shows read graphnormal.", { note_id: string }, ["note_id"]],
+    get: ["Read one note's Markdown body and its attached sources. The Notes panel shows read embeddings.", { note_id: string }, ["note_id"]],
     create: ["Create a note. Defaults to the calling session's project; pass scope \"global\" or project_directory \"\" for a shared note.", {
         title: { type: "string", minLength: 1 }, body: { type: "string", description: "Markdown body. Omit to start from the task template (assignee, dates, priority, labels)." },
         scope, project_directory: project, folder_id: folderId,
@@ -100,11 +101,19 @@ const definitions = {
     set_property: ["Set one task property on a note by field key, keeping its Markdown body valid.", {
         note_id: string, field_key: string, value: string,
     }, ["note_id", "field_key", "value"]],
+    semantic_search: ["Search notes by meaning using the local LanceDB embedding index. Returns matching note chunks with note_id, title, score and text.", {
+        query: { type: "string", minLength: 1 }, k: { type: "integer", minimum: 1, maximum: 20, default: 6 },
+        scope, project_directory: project, folder_id: string, is_task: { type: "boolean" },
+    }, ["query"]],
+    index_status: ["Show the local semantic index status: model, dimensions, rows, indexed notes.", {}, []],
+    reindex: ["Rebuild the local semantic embedding index for all notes.", {}, []],
 };
 
 function registerNotesTools(ctx, stores) {
     const { System, Workspace, Http, Process } = ctx.services;
     const { notes, toolsEnabled } = stores;
+    const embeddings = createNotesEmbeddings(ctx, notes);
+    if (ctx.Disposing) ctx.Disposing.Connect(() => embeddings.dispose());
 
     function scopeOf(args, context) {
         if (args.scope === "global") return { global: true, directory: null };
@@ -263,6 +272,25 @@ function registerNotesTools(ctx, stores) {
             });
             return { source_id: source.id, removed: true };
         }
+
+        if (name === "semantic_search") {
+            const query = String(args.query || "").trim();
+            if (!query) return Promise.reject(new Error("Query is required."));
+            const visible = scopeOf(args, context);
+            const keys = visible.global
+                ? (visible.directory ? ["global", visible.directory] : ["global"])
+                : [visible.directory];
+            const params = { query, k: args.k, scope_keys: keys };
+            if (args.folder_id !== undefined) params.folder_id = String(args.folder_id);
+            if (args.is_task !== undefined) params.is_task = !!args.is_task;
+            return embeddings.search(params).then((result) => ({
+                ...result,
+                scope: visible.directory || "global",
+            }));
+        }
+
+        if (name === "index_status") return embeddings.status();
+        if (name === "reindex") return embeddings.reindex();
 
         if (name === "source_update") {
             const source = data.sources.find((item) => item.id === args.source_id);
