@@ -35,7 +35,7 @@ const definitions = {
     list: ["List notes in the user's Rune Notes panel. Returns summaries; use notes_get for the full Markdown body.", {
         scope, project_directory: project, query: string,
     }, []],
-    get: ["Read one note's Markdown body and its attached sources. The Notes panel shows read embeddings.", { note_id: string }, ["note_id"]],
+    get: ["Read one note's Markdown body and its attached sources. The Notes panel shows read dbtab.", { note_id: string }, ["note_id"]],
     create: ["Create a note. Defaults to the calling session's project; pass scope \"global\" or project_directory \"\" for a shared note.", {
         title: { type: "string", minLength: 1 }, body: { type: "string", description: "Markdown body. Omit to start from the task template (assignee, dates, priority, labels)." },
         scope, project_directory: project, folder_id: folderId,
@@ -112,7 +112,7 @@ const definitions = {
 function registerNotesTools(ctx, stores) {
     const { System, Workspace, Http, Process } = ctx.services;
     const { notes, toolsEnabled } = stores;
-    const embeddings = createNotesEmbeddings(ctx, notes);
+    const embeddings = stores.embeddings || createNotesEmbeddings(ctx, notes);
     if (ctx.Disposing) ctx.Disposing.Connect(() => embeddings.dispose());
 
     function scopeOf(args, context) {

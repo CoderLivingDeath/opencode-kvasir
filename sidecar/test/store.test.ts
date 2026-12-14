@@ -8,7 +8,7 @@ process.env.NOTES_EMBED_FAKE = "1";
 process.env.NOTES_EMBED_DB = path.join(tempDir, "lancedb");
 process.env.NOTES_EMBED_TABLE = "test_chunks";
 
-const { reindexNotes, searchNotes, status, syncNotes } = await import("../src/store");
+const { overview, reindexNotes, searchNotes, status, syncNotes } = await import("../src/store");
 const { chunkNote, hashNote } = await import("../src/chunk");
 
 const project = "C:\\repos\\template";
@@ -67,6 +67,11 @@ test("sync, search and incremental updates", async () => {
     expect(st.hasTable).toBe(true);
     expect(st.rows).toBe(first.chunks);
     expect(st.notes).toBe(3);
+    const view = await overview({ limit: 10 });
+    expect(view.total).toBe(first.chunks);
+    expect(view.chunks.length).toBe(first.chunks);
+    expect(view.chunks[0].text).toBeTruthy();
+    expect(view.chunks[0].vector).toBeUndefined();
 
     const same = await syncNotes(baseNotes);
     expect(same.added).toBe(0);

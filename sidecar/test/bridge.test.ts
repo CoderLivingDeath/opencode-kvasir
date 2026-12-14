@@ -77,6 +77,10 @@ test("embeddings bridge speaks ndjson to the sidecar", async () => {
     const st = await embeddings.status();
     expect(st.notes).toBe(3);
     expect(st.hasTable).toBe(true);
+    const overview = await embeddings.overview({ limit: 10 });
+    expect(overview.total).toBeGreaterThanOrEqual(3);
+    expect(overview.chunks.length).toBe(overview.total);
+    expect(overview.chunks[0].text).toBeTruthy();
     const found = await embeddings.search({ query: "mermaid graph", k: 4, scope_keys: ["global", "C:\\proj"] });
     expect(found.results.length).toBeGreaterThan(0);
     expect(found.results[0].note_id).toBe("a");

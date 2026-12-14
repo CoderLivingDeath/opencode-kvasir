@@ -241,6 +241,44 @@ export async function searchNotes(params: {
     return { results, totalRows: await table.countRows() };
 }
 
+export async function overview(params: { limit?: number; offset?: number } = {}) {
+    const info = await status();
+    const table = await openTable();
+    if (!table) return { ...info, chunks: [], total: 0 };
+    let rows: any[] = [];
+    try {
+        rows = await table.query().select([
+            "chunk_id", "note_id", "title", "scope_key", "folder_id", "is_task", "status",
+            "chunk_index", "chunk_text", "content_hash", "updated_at", "indexed_at", "model", "dim",
+        ]).toArray();
+    } catch (error: any) {
+        return { ...info, chunks: [], total: 0, error: String(error?.message || error) };
+    }
+    rows.sort((a, b) => String(a.title || "").localeCompare(String(b.title || "")) || a.chunk_index - b.chunk_index);
+    const limit = Math.max(1, Math.min(500, Number(params.limit) || 200));
+    const offset = Math.max(0, Number(params.offset) || 0);
+    return {
+        ...info,
+        total: rows.length,
+        chunks: rows.slice(offset, offset + limit).map((row) => ({
+            chunk_id: row.chunk_id,
+            note_id: row.note_id,
+            title: row.title || "",
+            scope: row.scope_key || "global",
+            folder_id: row.folder_id || null,
+            is_task: row.is_task === 1,
+            status: row.status || null,
+            chunk_index: row.chunk_index,
+            text: row.chunk_text,
+            content_hash: row.content_hash,
+            updated_at: row.updated_at || 0,
+            indexed_at: row.indexed_at || 0,
+            model: row.model,
+            dim: row.dim,
+        })),
+    };
+}
+
 export async function status() {
     const info = modelInfo();
     let rows = 0;

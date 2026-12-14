@@ -155,6 +155,10 @@ function createNotesEmbeddings(ctx, notes) {
         return request("search", params, 180000);
     }
 
+    function overview(params) {
+        return request("overview", params || {}, 30000);
+    }
+
     function status() {
         return request("status", {}, 30000);
     }
@@ -170,7 +174,7 @@ function createNotesEmbeddings(ctx, notes) {
         failAll("Notes embedding service disposed.");
     }
 
-    return { sync, reindex, search, status, dispose };
+    return { sync, reindex, search, overview, status, dispose };
 }
 
 module.exports = { createNotesEmbeddings };

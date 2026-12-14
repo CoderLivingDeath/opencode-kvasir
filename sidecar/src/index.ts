@@ -2,7 +2,7 @@ import readline from "node:readline";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { reindexNotes, searchNotes, status, syncNotes } from "./store";
+import { overview, reindexNotes, searchNotes, status, syncNotes } from "./store";
 import type { NotePayload } from "./chunk";
 
 function logFile(): string {
@@ -29,6 +29,7 @@ async function dispatch(method: string, params: any) {
     if (method === "sync") return syncNotes(params?.notes || [], params?.force === true);
     if (method === "reindex") return reindexNotes(params?.notes || []);
     if (method === "search") return searchNotes(params || {});
+    if (method === "overview") return overview(params || {});
     if (method === "ping") return { ok: true, model: status ? "ready" : "ready" };
     throw new Error("Unknown method: " + method);
 }

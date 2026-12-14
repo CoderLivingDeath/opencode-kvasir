@@ -2,6 +2,7 @@ const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const { columnColors, columnsOf, fieldsOf, inScope, noteColumn, noteParts, notePreview, notesStores, normProject, noteTemplate, projectTitle, nextOrder, nextTimestamp, setNoteProp } = require("./model");
 const { registerNotesTools } = require("./tools");
+const { createNotesEmbeddings } = require("./embeddings");
 
 const version = "0.1.0";
 const button = (text, onPress, props) => ui.button({ text, onPress, size: "small", ...props });
@@ -10,6 +11,7 @@ const weak = (text) => ui.text(text, { size: 12, color: "text-weak" });
 module.exports = plugin.defineWindow((ctx) => {
     const { App, Dialog, I18n, Images, Layout, Menu, Sessions, System, Tabs, Theme } = ctx.services;
     const { notes, toolsEnabled } = notesStores(ctx);
+    const embeddings = createNotesEmbeddings(ctx, notes);
     const changed = ctx.CreateSignal();
     const search = ctx.CreateEditor();
     const dateTick = ctx.CreateSignal();
@@ -116,12 +118,16 @@ module.exports = plugin.defineWindow((ctx) => {
     let sourceId;
     let pending;
     let saveTask;
+    let dbOverview = null;
+    let dbOverviewError = "";
+    let dbOverviewLoading = false;
+    let dbReindexing = false;
     let appliedReading = Math.max(0, ...notes.Get().notes.map((item) => item.readAt || 0));
     let readPhase = 0;
     let readClock;
     const readTtl = 8000;
 
-    registerNotesTools(ctx, { notes, toolsEnabled });
+    registerNotesTools(ctx, { notes, toolsEnabled, embeddings });
 
     for (const [editor, hasSelection, write] of [
         [noteTitle, () => !!noteId, writeNote],
@@ -701,13 +707,44 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function setView(next) {
-        if (next === view || (next !== "notes" && next !== "board" && next !== "sources" && next !== "graph")) return;
+        if (next === view || (next !== "notes" && next !== "board" && next !== "sources" && next !== "graph" && next !== "db")) return;
         flush();
         view = next;
         const item = next === "sources"
             ? currentSource()
             : ((next === "notes" || next === "board" || next === "graph") && overlay ? currentNote() : null);
         setSidebarOpen(!!item);
+        if (next === "db") loadDbOverview();
+        changed.Fire();
+    }
+
+    async function loadDbOverview() {
+        if (dbOverviewLoading) return;
+        dbOverviewLoading = true;
+        dbOverviewError = "";
+        changed.Fire();
+        try {
+            dbOverview = await embeddings.overview({ limit: 200 });
+        } catch (error) {
+            dbOverviewError = String((error && error.message) || error);
+        }
+        dbOverviewLoading = false;
+        changed.Fire();
+    }
+
+    async function reindexFromDb() {
+        if (dbReindexing) return;
+        flush();
+        dbReindexing = true;
+        dbOverviewError = "";
+        changed.Fire();
+        try {
+            await embeddings.reindex();
+            dbOverview = await embeddings.overview({ limit: 200 });
+        } catch (error) {
+            dbOverviewError = String((error && error.message) || error);
+        }
+        dbReindexing = false;
         changed.Fire();
     }
 
@@ -833,13 +870,17 @@ module.exports = plugin.defineWindow((ctx) => {
             ? [{ id: "new-source", title: "New source" }, { id: "new-folder", title: "New folder" }]
             : view === "board"
                 ? [{ id: "new-task", title: "New task" }, { id: "new-column", title: "New column" }]
-                : [{ id: "new-note", title: "New note" }, { id: "new-folder", title: "New folder" }];
+                : view === "db"
+                    ? [{ id: "db-refresh", title: "Refresh" }, { id: "db-reindex", title: "Reindex" }]
+                    : [{ id: "new-note", title: "New note" }, { id: "new-folder", title: "New folder" }];
         const choice = await Menu.OpenAsync({ ...menuAt(event, anchor), label: "Notes", items });
         if (choice === "new-note") createNote();
         else if (choice === "new-source") createSource();
         else if (choice === "new-folder") addFolder(null, view === "sources" ? "source" : "note");
         else if (choice === "new-task") createTask();
         else if (choice === "new-column") addColumn();
+        else if (choice === "db-refresh") loadDbOverview();
+        else if (choice === "db-reindex") reindexFromDb();
     }
 
     async function emptyListMenu(event) {
@@ -3561,6 +3602,73 @@ module.exports = plugin.defineWindow((ctx) => {
 
 
 
+    function renderDbOverview() {
+        if (!dbOverview && dbOverviewLoading) {
+            return ui.col({ key: "db-overview-loading", w: "full", grow: 1, minH: 0, align: "center", justify: "center", pt: 8 }, [
+                weak("Loading database overview…"),
+            ]);
+        }
+        if (!dbOverview) {
+            return ui.col({ key: "db-overview-error", w: "full", grow: 1, minH: 0, align: "center", justify: "center", gap: 8, pt: 8 }, [
+                ui.text("Database overview unavailable", { size: 13, weight: "semibold" }),
+                weak(dbOverviewError || "Sidecar did not respond."),
+                button("Retry", () => loadDbOverview(), { variant: "primary" }),
+            ]);
+        }
+        const info = dbOverview;
+        const chunks = Array.isArray(info.chunks) ? info.chunks : [];
+        return ui.col({ key: "db-overview", w: "full", grow: 1, minH: 0, gap: 8, pt: 8 }, [
+            ui.col({
+                key: "db-head", w: "full", shrink: false, pad: 10, gap: 4,
+                border: "border-weak", radius: 8,
+            }, [
+                ui.row({ key: "db-head-row", align: "center", gap: 6, w: "full", wrap: true }, [
+                    ui.text("LanceDB overview", { size: 13, weight: "semibold", grow: 1 }),
+                    button("Refresh", () => loadDbOverview(), { label: "Refresh overview", variant: "ghost" }),
+                    button(dbReindexing ? "Reindexing…" : "Reindex", () => reindexFromDb(), {
+                        label: "Reindex database", variant: dbReindexing ? "ghost" : "neutral",
+                    }),
+                ]),
+                weak((info.model || "model") + " · " + info.dim + " dim · " + (info.dtype || "") + " · " + (info.table || "table")),
+                ui.text("DB: " + (info.dbDir || ""), { size: 10, color: "text-weaker", w: "full", wrap: true }),
+                weak((info.notes || 0) + (info.notes === 1 ? " note" : " notes") + " · " + (info.rows || 0) + (info.rows === 1 ? " chunk" : " chunks")),
+                ...(dbOverviewError ? [ui.text("Error: " + dbOverviewError, { size: 11, color: "status-danger", w: "full", wrap: true })] : []),
+            ]),
+            ...(chunks.length ? [ui.col({
+                key: "db-chunks", w: "full", grow: 1, minH: 0, scrollY: true, gap: 6, pr: 1,
+            }, chunks.map((chunk) => {
+                const id = String(chunk.chunk_id || chunk.note_id);
+                return ui.col({
+                    key: "db-chunk-" + id, w: "full", shrink: false, gap: 4, pad: 8,
+                    border: "border-weak", radius: 6,
+                }, [
+                    ui.row({ key: "db-chunk-head-" + id, align: "center", gap: 6, w: "full", minW: 0 }, [
+                        ui.text(chunk.title || "Untitled note", { size: 12, weight: "medium", grow: 1, minW: 0, truncate: true }),
+                        ...(chunk.is_task ? [ui.row({
+                            key: "db-task-" + id, align: "center", px: 4, h: 13, radius: 4, shrink: false,
+                            fill: "bg-weak", border: "border-weak", borderWidth: 1,
+                        }, [ui.text("Task", { size: 8, color: "text-weaker", shrink: false })])] : []),
+                        ...(chunk.status ? [ui.text(String(chunk.status), { size: 10, color: "text-weaker", shrink: false })] : []),
+                        ui.text("#" + chunk.chunk_index, { size: 10, color: "text-weaker", tabular: true, shrink: false }),
+                    ]),
+                    ui.row({ key: "db-chunk-meta-" + id, align: "center", gap: 8, w: "full", wrap: true }, [
+                        weak(chunk.scope === "global" ? "Global" : (chunk.scope || "")),
+                        weak(chunk.folder_id ? "folder " + String(chunk.folder_id).slice(0, 8) : "root"),
+                        weak("note " + String(chunk.note_id || "").slice(0, 8)),
+                        weak("hash " + String(chunk.content_hash || "").slice(0, 12)),
+                        weak(chunk.indexed_at ? I18n.Date(chunk.indexed_at, "monthDayTime") : ""),
+                    ]),
+                    ui.text(String(chunk.text || ""), { size: 11, color: "text-weak", w: "full", wrap: true, maxLines: 6 }),
+                ]);
+            }))] : [ui.col({
+                key: "db-empty", w: "full", grow: 1, minH: 0, align: "center", justify: "center", gap: 8,
+            }, [
+                weak("The embedding database is empty."),
+                button("Reindex", () => reindexFromDb(), { variant: "primary" }),
+            ])]),
+        ]);
+    }
+
     function renderGraph(graphWidth, viewHeight) {
         const scopeNow = activeScope();
         const data = notes.Get();
@@ -4048,7 +4156,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const sidebarContent = sourceMode
             ? (activeSource ? renderSource(activeSource, true) : null)
             : (sidebarNote ? (detailMode === "task" ? renderTask(sidebarNote, true) : renderNote(sidebarNote, true)) : null);
-        const main = view === "board" ? boardMain : view === "graph" ? renderGraph(pageMainWidth, viewHeight) : list;
+        const main = view === "board" ? boardMain : view === "graph" ? renderGraph(pageMainWidth, viewHeight) : view === "db" ? renderDbOverview() : list;
         const pageMain = ui.box({ key: "page-main", w: pageMainWidth, shrink: false, minW: 0, h: "full" }, [main]);
         const content = ui.row({ key: "page-docked", w: "full", grow: 1, minH: 0, gap: sideGap }, [
             pageMain,
@@ -4078,6 +4186,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 button("Sources", () => setView("sources"), { pressed: view === "sources", variant: view === "sources" ? "primary" : "ghost", icon: "folder" }),
                 button("Board", () => setView("board"), { pressed: view === "board", variant: view === "board" ? "primary" : "ghost", icon: "board" }),
                 button("Graph", () => setView("graph"), { pressed: view === "graph", variant: view === "graph" ? "primary" : "ghost", icon: "kiln-graph" }),
+                button("DB", () => setView("db"), { pressed: view === "db", variant: view === "db" ? "primary" : "ghost", icon: "database" }),
                 ui.spacer(),
                 ui.select({
                     key: "notes-scope", label: "Scope", maxW: 180, value: activeScope() || "global",
