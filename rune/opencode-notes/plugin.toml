@@ -1,0 +1,12 @@
+id = "opencode-notes"
+name = "Notes"
+version = "0.1.0"
+contract = "1.15"
+description = "Notes and data sources that the agent can read: a Notes panel plus notes_* agent tools."
+license = "MIT"
+
+[[stores]]
+name = "notes"
+
+[[stores]]
+name = "agent-tools"
