@@ -5,14 +5,14 @@ Kvasir объединяет заметки, задачи, источники, г
 - **legacy** — прежнее хранилище Rune Store (SQLite, stores `notes`, `agent-tools`); используется по умолчанию до переключения.
 - **Obsidian Vault** — обычные Markdown-файлы и вложения в выбранной папке Vault, отдельные JSON-карточки задач и локальный восстанавливаемый индекс LanceDB. Vault открывается как обычный Vault в Obsidian без обязательного плагина.
 
-Агент читает и изменяет данные через инструменты `notes_*`; ничего не попадает в промпт само. Плагин называется **Kvasir**, но внутренний ID `opencode-notes` и префикс инструментов сохранены ради совместимости с существующими Store, настройками и Vault. Репозиторий: [CoderLivingDeath/kvasir](https://github.com/CoderLivingDeath/kvasir).
+Агент читает и изменяет данные через инструменты `notes_*`; ничего не попадает в промпт само. Плагин называется **Kvasir**, но внутренний ID `opencode-notes` и префикс инструментов сохранены ради совместимости с существующими Store, настройками и Vault. Репозиторий: [CoderLivingDeath/opencode-kvasir](https://github.com/CoderLivingDeath/opencode-kvasir).
 
 ## Установка
 
 Windows PowerShell, одна команда:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/CoderLivingDeath/kvasir/master/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/CoderLivingDeath/opencode-kvasir/master/install.ps1 | iex"
 ```
 
 Через npm-пакет `opencode-kvasir`:
@@ -23,7 +23,7 @@ npx opencode-kvasir
 
 `npx opencode-kvasir --dry-run` только показывает пути установки, `--no-sidecar` ставит один плагин без сайдкара. Пакет содержит те же файлы плагина и сайдкара, что и release-архив.
 
-Скрипт скачивает последний [релиз](https://github.com/CoderLivingDeath/kvasir/releases/latest), сохраняет резервную копию текущего плагина в `%LOCALAPPDATA%\Kvasir\backups`, устанавливает Kvasir в Rune и подготавливает сайдкар. Если Bun найден, выполняется установка зависимостей; переменные `NOTES_SIDECAR_DIR` и `NOTES_BUN` сохраняются в пользовательском окружении. После установки перезапустить Rune и включить **Kvasir** в Settings → Extensions → Plugins.
+Скрипт скачивает последний [релиз](https://github.com/CoderLivingDeath/opencode-kvasir/releases/latest), сохраняет резервную копию текущего плагина в `%LOCALAPPDATA%\Kvasir\backups`, устанавливает Kvasir в Rune и подготавливает сайдкар. Если Bun найден, выполняется установка зависимостей; переменные `NOTES_SIDECAR_DIR` и `NOTES_BUN` сохраняются в пользовательском окружении. После установки перезапустить Rune и включить **Kvasir** в Settings → Extensions → Plugins.
 
 Для ручной установки скопировать папку `rune/opencode-notes/` в каталог плагинов Rune:
 

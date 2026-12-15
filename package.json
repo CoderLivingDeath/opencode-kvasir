@@ -4,13 +4,13 @@
   "description": "Kvasir for OpenCode Rune: notes, tasks, sources, graph, Canvas and agent tools.",
   "license": "MIT",
   "author": "CoderLivingDeath",
-  "homepage": "https://github.com/CoderLivingDeath/kvasir#readme",
+  "homepage": "https://github.com/CoderLivingDeath/opencode-kvasir#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/CoderLivingDeath/kvasir.git"
+    "url": "git+https://github.com/CoderLivingDeath/opencode-kvasir.git"
   },
   "bugs": {
-    "url": "https://github.com/CoderLivingDeath/kvasir/issues"
+    "url": "https://github.com/CoderLivingDeath/opencode-kvasir/issues"
   },
   "keywords": [
     "opencode",
