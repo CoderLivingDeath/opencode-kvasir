@@ -5,6 +5,7 @@ const { registerNotesTools } = require("./tools");
 const { createNotesEmbeddings } = require("./embeddings");
 const { createNotesStorage, readTtl } = require("./storage");
 const { createCanvas, canvasIdentity } = require("./canvas");
+const { screenshot } = require("./screenshot");
 const { linkId, parseGraph, repel, resolveWiki, collectLinks, linkifyNotes } = require("./graph");
 
 const button = (text, onPress, props) => ui.button({ text, onPress, size: "small", ...props });
@@ -5438,6 +5439,15 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddCommand({
         id: "open", title: "Kvasir: Open notes", slash: { name: "notes" }, requiresSession: true,
         run: () => Layout.OpenPanel("main"),
+    });
+    ctx.AddCommand({
+        id: "screenshot", title: "Kvasir: Screenshot window", slash: { name: "screenshot" },
+        run: async () => {
+            try {
+                const shot = await screenshot(ctx);
+                System.Reveal(shot.path);
+            } catch (error) { notify("error", "Screenshot: " + error.message); }
+        },
     });
     ctx.AddCommand({
         id: "close", title: "Kvasir: Close note", requiresSession: true,
