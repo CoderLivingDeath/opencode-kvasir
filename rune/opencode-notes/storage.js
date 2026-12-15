@@ -6,9 +6,10 @@ const { createSidecarClient } = require("./bridge");
 
 function normalizeSettings(raw) {
     const value = raw && typeof raw === "object" ? raw : {};
+    const { previous, ...rest } = value;
     return {
         ...initialStorageSettings(),
-        ...value,
+        ...rest,
         version: 2,
         mode: "vault",
         agentTools: value.agentTools !== false,
