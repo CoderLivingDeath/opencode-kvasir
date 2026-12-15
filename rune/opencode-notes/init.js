@@ -708,12 +708,23 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     async function addProject() {
-        const answer = await Dialog.PromptAsync({
-            title: "Add project",
-            placeholder: "C:\\path\\to\\project",
-        });
-        if (answer === undefined) return;
-        const cleaned = String(answer).trim().replace(/^["']+|["']+$/g, "");
+        let picked;
+        const Workspace = ctx.services.Workspace;
+        if (Workspace && typeof Workspace.PickDirectoryAsync === "function") {
+            try {
+                picked = await Workspace.PickDirectoryAsync({ title: "Add project folder" });
+            } catch {}
+        }
+        if (picked === undefined) {
+            const answer = await Dialog.PromptAsync({
+                title: "Add project",
+                placeholder: "C:\\path\\to\\project",
+            });
+            if (answer === undefined) return;
+            picked = answer;
+        }
+        if (!picked) return;
+        const cleaned = String(picked).trim().replace(/^["']+|["']+$/g, "");
         const directory = normProject(cleaned);
         if (!directory) return;
         const data = notes.Get();
