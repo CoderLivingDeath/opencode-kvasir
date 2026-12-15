@@ -36,19 +36,26 @@ try {
         Copy-Item -Path (Join-Path $sidecarSource '*') -Destination $sidecar -Recurse -Force
         [Environment]::SetEnvironmentVariable('NOTES_SIDECAR_DIR', $sidecar, 'User')
 
-        $bun = (Get-Command bun -ErrorAction SilentlyContinue).Source
+        $bun = $null
+        foreach ($candidate in @(
+            (Join-Path $env:APPDATA 'npm\node_modules\bun\bin\bun.exe'),
+            (Join-Path $env:USERPROFILE '.bun\bin\bun.exe')
+        )) {
+            if (Test-Path $candidate) { $bun = $candidate; break }
+        }
         if (-not $bun) {
-            foreach ($candidate in @(
-                (Join-Path $env:APPDATA 'npm\node_modules\bun\bin\bun.exe'),
-                (Join-Path $env:USERPROFILE '.bun\bin\bun.exe')
-            )) {
-                if (Test-Path $candidate) { $bun = $candidate; break }
-            }
+            $command = Get-Command bun.exe -ErrorAction SilentlyContinue
+            if ($command) { $bun = $command.Source }
         }
         if ($bun) {
             [Environment]::SetEnvironmentVariable('NOTES_BUN', $bun, 'User')
             Push-Location $sidecar
-            try { & $bun install --frozen-lockfile } finally { Pop-Location }
+            try {
+                & $bun install --frozen-lockfile
+                if ($LASTEXITCODE -ne 0) { Write-Warning "Bun install returned $LASTEXITCODE. Semantic search may be unavailable." }
+            } catch {
+                Write-Warning "Bun install failed: $($_.Exception.Message). Semantic search may be unavailable."
+            } finally { Pop-Location }
         } else {
             Write-Warning "Bun was not found. Kvasir is installed, but semantic search needs Bun: https://bun.sh"
         }
