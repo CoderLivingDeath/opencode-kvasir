@@ -15,6 +15,14 @@ Windows PowerShell, одна команда:
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/CoderLivingDeath/kvasir/master/install.ps1 | iex"
 ```
 
+Через npm-пакет `opencode-kvasir`:
+
+```powershell
+npx opencode-kvasir
+```
+
+`npx opencode-kvasir --dry-run` только показывает пути установки, `--no-sidecar` ставит один плагин без сайдкара. Пакет содержит те же файлы плагина и сайдкара, что и release-архив.
+
 Скрипт скачивает последний [релиз](https://github.com/CoderLivingDeath/kvasir/releases/latest), сохраняет резервную копию текущего плагина в `%LOCALAPPDATA%\Kvasir\backups`, устанавливает Kvasir в Rune и подготавливает сайдкар. Если Bun найден, выполняется установка зависимостей; переменные `NOTES_SIDECAR_DIR` и `NOTES_BUN` сохраняются в пользовательском окружении. После установки перезапустить Rune и включить **Kvasir** в Settings → Extensions → Plugins.
 
 Для ручной установки скопировать папку `rune/opencode-notes/` в каталог плагинов Rune:

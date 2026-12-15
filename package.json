@@ -1,0 +1,52 @@
+{
+  "name": "opencode-kvasir",
+  "version": "0.1.0",
+  "description": "Kvasir for OpenCode Rune: notes, tasks, sources, graph, Canvas and agent tools.",
+  "license": "MIT",
+  "author": "CoderLivingDeath",
+  "homepage": "https://github.com/CoderLivingDeath/kvasir#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CoderLivingDeath/kvasir.git"
+  },
+  "bugs": {
+    "url": "https://github.com/CoderLivingDeath/kvasir/issues"
+  },
+  "keywords": [
+    "opencode",
+    "rune",
+    "kvasir",
+    "notes",
+    "obsidian",
+    "canvas",
+    "kanban",
+    "graph",
+    "mcp",
+    "ai"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "opencode-kvasir": "bin/install.js"
+  },
+  "files": [
+    "bin",
+    "rune/opencode-notes",
+    "sidecar/src",
+    "sidecar/package.json",
+    "sidecar/bun.lock",
+    "sidecar/tsconfig.json",
+    "install.ps1",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node tests/canvas.test.mjs && node tests/notes-tools.test.mjs",
+    "check": "node --check rune/opencode-notes/init.js && node --check rune/opencode-notes/canvas.js && node --check rune/opencode-notes/canvas-tools.js && node --check rune/opencode-notes/canvas-geometry.js && node --check rune/opencode-notes/tools.js && node --check rune/opencode-notes/screenshot.js && node --check bin/install.js",
+    "prepublishOnly": "npm run check && npm test",
+    "install-rune": "node bin/install.js"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
