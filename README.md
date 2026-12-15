@@ -30,10 +30,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 - macOS: `~/Library/Application Support/rune-opencode/plugins/opencode-notes/`
 - Linux: `${XDG_DATA_HOME:-$HOME/.local/share}/rune-opencode/plugins/opencode-notes/`
 
-## Obsidian
-
-Заметки хранятся в обычных Markdown-файлах. Папку Vault можно открыть в Obsidian как обычный Vault — плагин Obsidian не нужен.
-
 ## Что внутри
 
 - **Notes** — дерево папок, редактор Markdown, свойства, источники.
