@@ -4,6 +4,7 @@ export interface NotePayload {
     id: string;
     title?: string;
     body?: string;
+    indexChunks?: string[];
     project?: string | null;
     folderId?: string | null;
     isTask?: boolean;
@@ -19,54 +20,35 @@ export interface NoteChunk {
 const MAX_CHARS = 1800;
 const OVERLAP = 200;
 
-function splitLong(text: string, limit: number): string[] {
-    if (text.length <= limit) return [text];
-    const parts: string[] = [];
-    let rest = text;
-    while (rest.length > limit) {
-        let cut = rest.lastIndexOf("\n", limit);
-        if (cut < limit * 0.5) cut = rest.lastIndexOf(". ", limit);
-        if (cut < limit * 0.5) cut = rest.lastIndexOf(" ", limit);
-        if (cut < limit * 0.3) cut = limit;
-        parts.push(rest.slice(0, cut).trim());
-        rest = rest.slice(Math.max(cut - OVERLAP, 0)).trim();
-    }
-    if (rest.trim()) parts.push(rest.trim());
-    return parts;
-}
-
 export function chunkNote(note: NotePayload): NoteChunk[] {
+    if (note.indexChunks) return note.indexChunks.map((text, index) => ({ index, text }));
     const body = String(note.body || "").replace(/\r\n?/g, "\n").trim();
-    if (!body) return [];
-    const blocks = body.split(/\n{2,}/).map((block) => block.trim()).filter(Boolean);
-    const pieces: string[] = [];
-    for (const block of blocks) pieces.push(...splitLong(block, MAX_CHARS));
-    const chunks: string[] = [];
-    let current = "";
-    for (const piece of pieces) {
-        if (!current) {
-            current = piece;
-        } else if (current.length + 2 + piece.length <= MAX_CHARS) {
-            current += "\n\n" + piece;
-        } else {
-            chunks.push(current);
-            const tail = current.slice(-OVERLAP);
-            current = tail ? tail + "\n\n" + piece : piece;
+    const chunks: NoteChunk[] = [];
+    let start = 0;
+    while (start < body.length) {
+        let end = start + MAX_CHARS;
+        if (end < body.length) {
+            for (const separator of ["\n\n", "\n", ". ", " "]) {
+                const cut = body.lastIndexOf(separator, end - 1);
+                if (cut >= start + MAX_CHARS / 2) {
+                    end = cut + 1;
+                    break;
+                }
+            }
         }
+        const text = body.slice(start, end).trim();
+        if (text) chunks.push({ index: chunks.length, text });
+        if (end >= body.length) break;
+        start = end - OVERLAP;
     }
-    if (current.trim()) chunks.push(current.trim());
-    return chunks.map((text, index) => ({ index, text }));
+    return chunks;
 }
 
 export function hashNote(note: NotePayload): string {
     return createHash("sha256")
         .update(JSON.stringify([
             note.title || "",
-            note.body || "",
-            note.project || "",
-            note.folderId || "",
-            note.isTask === true ? 1 : 0,
-            note.status || "",
+            note.indexChunks || note.body || "",
         ]))
         .digest("hex");
 }

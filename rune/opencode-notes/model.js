@@ -16,8 +16,30 @@ function noteColumn(note, columns) {
     return columns.some((column) => column.id === note.status) ? note.status : columns[0].id;
 }
 
+// First card whose midpoint is below the pointer, also used for the buffered viewport.
+function cardIndexAt(items, y) {
+    let low = 0;
+    let high = items.length;
+    while (low < high) {
+        const mid = (low + high) >>> 1;
+        const item = items[mid];
+        if (item.y + item.height / 2 <= y) low = mid + 1;
+        else high = mid;
+    }
+    return low;
+}
+
+function hasNote(item) {
+    // Older tasks stored their optional note after the Markdown fields.
+    return !item.isTask || (item.isNote ?? !!noteParts(item.body).content.trim());
+}
+
+function taskFields(data, status = columnsOf(data)[0].id) {
+    return { isTask: true, status, order: nextOrder(data.notes, status) };
+}
+
 function nextOrder(items, status) {
-    return Math.max(0, ...items.filter((item) => item.status === status).map((item) => item.order || 0)) + 1;
+    return Math.max(0, ...items.filter((item) => item.isTask && item.status === status).map((item) => item.order || 0)) + 1;
 }
 
 function defaultFields() {
@@ -100,12 +122,30 @@ function initialNotes() {
     return { notes: [], sources: [], columns: defaultColumns(), fields: defaultFields(), folders: [], sourceFolders: [], graphGroups: [], projects: [] };
 }
 
+function initialStorageSettings() {
+    return {
+        version: 1, mode: "legacy", vaultId: null, vaultPath: null, tasksPath: null, indexPath: null,
+        bindings: {}, previous: null,
+    };
+}
+
 function notesStores(ctx) {
     const Store = ctx.GetService("Store");
     return {
         notes: Store.Value("notes", initialNotes()),
         toolsEnabled: Store.Value("agent-tools", true),
+        storageSettings: Store.Value("storage-settings", initialStorageSettings()),
     };
+}
+
+function taskPropsOf(item) {
+    if (item && item.isVault && item.isTask) return item.fields || item.taskFields || {};
+    return noteParts(item && item.body).props || {};
+}
+
+function taskTitleOf(item) {
+    if (item && item.isVault && item.isTask) return item.taskTitle || item.title || "Untitled task";
+    return item && item.title;
 }
 
 function normProject(value) {
@@ -127,6 +167,35 @@ function inScope(item, scope) {
     return scope === null || scope === undefined ? !item.project : item.project === scope;
 }
 
+function folderProject(projects, folderId) {
+    let owner;
+    for (const project of projects) {
+        if (folderId !== project.root && !folderId.startsWith(project.root + "/")) continue;
+        if (!owner || project.root.length > owner.root.length) owner = project;
+    }
+    return owner;
+}
+
+function matchesProject(project, scope) {
+    if (project === scope) return true;
+    if (!project || !scope || !/^[a-z]:[\\/]/i.test(project)) return false;
+    return project.replace(/\\/g, "/").toLowerCase() === scope.replace(/\\/g, "/").toLowerCase();
+}
+
+function projectFolders(folders, projects, scope) {
+    const visible = [];
+    for (const folder of folders) {
+        const owner = folderProject(projects, folder.id);
+        if (owner) {
+            if (!matchesProject(owner.path || owner.id, scope)) continue;
+            visible.push(folder.id === owner.root ? { ...folder, parentId: null } : folder);
+        } else if (folder.id !== "Projects" && !folder.id.startsWith("Projects/")) {
+            visible.push(folder);
+        }
+    }
+    return visible;
+}
+
 function notePreview(body) {
     const text = String(body || "")
         .replace(/^(?:\*\*[^*\n]+:\*\*[^\n]*(?:\n+|$))+/, "")
@@ -145,6 +214,7 @@ function notePreview(body) {
 }
 
 module.exports = {
-    columnColors, defaultColumns, columnsOf, defaultFields, fieldsOf, noteColumn, nextOrder, noteTemplate, noteParts, setNoteProp,
-    initialNotes, notesStores, normProject, projectTitle, nextTimestamp, inScope, notePreview,
+    folderProject, matchesProject, projectFolders,
+    cardIndexAt, columnColors, defaultColumns, columnsOf, defaultFields, fieldsOf, hasNote, taskFields, noteColumn, nextOrder, noteTemplate, noteParts, setNoteProp,
+    initialNotes, initialStorageSettings, notesStores, normProject, projectTitle, nextTimestamp, inScope, notePreview, taskPropsOf, taskTitleOf,
 };

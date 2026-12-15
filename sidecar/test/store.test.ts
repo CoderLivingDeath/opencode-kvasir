@@ -8,7 +8,7 @@ process.env.NOTES_EMBED_FAKE = "1";
 process.env.NOTES_EMBED_DB = path.join(tempDir, "lancedb");
 process.env.NOTES_EMBED_TABLE = "test_chunks";
 
-const { overview, reindexNotes, searchNotes, status, syncNotes } = await import("../src/store");
+const { overview, reindexNotes, searchNotes, status, syncNotes, setIndexConfig, closeIndexConnections } = await import("../src/store");
 const { chunkNote, hashNote } = await import("../src/chunk");
 
 const project = "C:\\repos\\template";
@@ -54,6 +54,10 @@ test("chunking and hashing", () => {
     expect(chunkNote({ id: "x", body: "   " }).length).toBe(0);
     const long = chunkNote({ id: "x", body: ("word ".repeat(800)).trim() });
     expect(long.length).toBeGreaterThan(1);
+    expect(long.every((chunk) => chunk.text.length <= 1800)).toBe(true);
+    const body = "a".repeat(1800) + "b".repeat(1700);
+    const pieces = chunkNote({ id: "x", body });
+    expect(pieces.map(({ text }, i) => i ? text.slice(200) : text).join("")).toBe(body);
     expect(hashNote({ id: "x", title: "A", body: "B" })).not.toBe(hashNote({ id: "x", title: "A", body: "C" }));
 });
 
@@ -125,4 +129,77 @@ test("sync, search and incremental updates", async () => {
     const rebuilt = await reindexNotes(changed.filter((note) => note.id !== "n2"));
     expect(rebuilt.chunks).toBeGreaterThanOrEqual(2);
     expect(rebuilt.totalRows).toBe(rebuilt.chunks);
+}, 30000);
+
+test("delta sync preserves unrelated notes and overview pages rows", async () => {
+    const project = "C:\\repos\\delta";
+    const docs = [
+        { id: "d1", title: "Alpha", body: "alpha unique oldword", project, isTask: false, updatedAt: 1 },
+        { id: "d2", title: "Beta", body: "beta shared content", project, isTask: false, updatedAt: 2 },
+        { id: "d3", title: "Gamma", body: "gamma untouched content", project, isTask: false, updatedAt: 3 },
+    ];
+    await syncNotes(docs, false, { delta: true });
+    const full = await overview({ scope_key: project, limit: 10 });
+    expect(full.total).toBeGreaterThanOrEqual(3);
+    const page = await overview({ scope_key: project, limit: 1, offset: 1 });
+    expect(page.total).toBe(full.total);
+    expect(page.chunks.length).toBe(1);
+    expect(page.offset).toBe(1);
+    const next = await overview({ scope_key: project, limit: 1, offset: 2 });
+    expect(next.chunks[0].chunk_id).not.toBe(page.chunks[0].chunk_id);
+    const focused = await overview({ scope_key: project, chunk_id: next.chunks[0].chunk_id, limit: 1 });
+    expect(focused.chunks).toEqual(next.chunks);
+    expect((await overview({ scope_key: project, chunk_id: "missing'chunk" })).chunks).toEqual([]);
+    const changed = { ...docs[1], body: "beta replaced freshword", updatedAt: 20 };
+    const delta = await syncNotes([changed], false, { delta: true, removed: [{ id: "d1", project }] });
+    expect(delta.removed).toBe(1);
+    expect(delta.updated).toBe(1);
+    expect((await searchNotes({ query: "oldword", k: 5, scope_keys: [project] })).results.some((row) => row.note_id === "d1")).toBe(false);
+    expect((await searchNotes({ query: "freshword", k: 5, scope_keys: [project] })).results[0].note_id).toBe("d2");
+    expect((await searchNotes({ query: "untouched", k: 5, scope_keys: [project] })).results.length).toBeGreaterThan(0);
+    const moved = { ...changed, status: "done", updatedAt: 21, folderId: "new", isTask: true };
+    const meta = await syncNotes([moved], false, { delta: true });
+    expect(meta.chunks).toBe(0);
+    expect(meta.updated).toBe(1);
+    const hits = await searchNotes({ query: "freshword", scope_keys: [project], folder_id: "new", is_task: true });
+    expect(hits.results[0]).toMatchObject({ note_id: "d2", updated_at: 21, status: "done" });
+}, 30000);
+test("vault index isolation and rebuild after deleting index folder", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "notes-index-vault-"));
+    try {
+        setIndexConfig({ rootDir: root, vaultId: "vault-a" });
+        const project = "C:\\vault-scope";
+        const docs = [
+            { id: "v1", title: "Vault A note", body: "isolated alpha content", project, isTask: false, updatedAt: 1 },
+            { id: "v2", title: "Vault A task", body: "isolated task only card", project: null, isTask: true, status: "todo", updatedAt: 2 },
+        ];
+        await syncNotes(docs);
+        let st = await status();
+        expect(st.dbDir.toLowerCase()).toContain(path.join(root, "vault-a").toLowerCase());
+        expect(st.notes).toBe(2);
+        expect(st.tasks).toBe(1);
+        const hitA = await searchNotes({ query: "isolated alpha", scope_keys: [project] });
+        expect(hitA.results.some((row: any) => row.note_id === "v1")).toBe(true);
+        setIndexConfig({ rootDir: root, vaultId: "vault-b" });
+        await closeIndexConnections();
+        st = await status();
+        expect(st.dbDir.toLowerCase()).toContain(path.join(root, "vault-b").toLowerCase());
+        expect(st.notes).toBe(0);
+        await syncNotes([{ id: "vb", title: "Other vault", body: "beta content", project, isTask: false, updatedAt: 3 }]);
+        const hitB = await searchNotes({ query: "beta content", scope_keys: [project] });
+        expect(hitB.results.map((row: any) => row.note_id)).toEqual(["vb"]);
+        await closeIndexConnections();
+        fs.rmSync(path.join(root, "vault-b"), { recursive: true, force: true });
+        const missing = await searchNotes({ query: "beta content", scope_keys: [project] });
+        expect(missing.results.length).toBe(0);
+        expect((missing as any).indexMissing).toBe(true);
+        const rebuilt = await reindexNotes([{ id: "vb", title: "Other vault", body: "beta content", project, isTask: false, updatedAt: 3 }]);
+        expect(rebuilt.added).toBe(1);
+        const hitAfter = await searchNotes({ query: "beta content", scope_keys: [project] });
+        expect(hitAfter.results[0].note_id).toBe("vb");
+    } finally {
+        setIndexConfig(null);
+        await closeIndexConnections();
+        try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+    }
 }, 30000);

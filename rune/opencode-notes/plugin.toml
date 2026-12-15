@@ -1,8 +1,8 @@
 id = "opencode-notes"
-name = "Notes"
+name = "Kvasir"
 version = "0.1.0"
 contract = "1.15"
-description = "Notes and data sources that the agent can read: a Notes panel plus notes_* agent tools."
+description = "Kvasir: notes, tasks, sources, graph and canvas that the agent can read and edit."
 license = "MIT"
 
 [[stores]]
@@ -10,3 +10,6 @@ name = "notes"
 
 [[stores]]
 name = "agent-tools"
+
+[[stores]]
+name = "storage-settings"
