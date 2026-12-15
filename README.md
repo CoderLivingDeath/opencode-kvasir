@@ -9,7 +9,15 @@ Kvasir объединяет заметки, задачи, источники, г
 
 ## Установка
 
-Скопировать папку `rune/opencode-notes/` в каталог плагинов Rune:
+Windows PowerShell, одна команда:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/CoderLivingDeath/kvasir/master/install.ps1 | iex"
+```
+
+Скрипт скачивает последний [релиз](https://github.com/CoderLivingDeath/kvasir/releases/latest), сохраняет резервную копию текущего плагина в `%LOCALAPPDATA%\Kvasir\backups`, устанавливает Kvasir в Rune и подготавливает сайдкар. Если Bun найден, выполняется установка зависимостей; переменные `NOTES_SIDECAR_DIR` и `NOTES_BUN` сохраняются в пользовательском окружении. После установки перезапустить Rune и включить **Kvasir** в Settings → Extensions → Plugins.
+
+Для ручной установки скопировать папку `rune/opencode-notes/` в каталог плагинов Rune:
 
 | OS | Куда |
 | --- | --- |
