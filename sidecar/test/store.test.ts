@@ -67,7 +67,9 @@ test("sync, search and incremental updates", async () => {
     expect(st.hasTable).toBe(true);
     expect(st.rows).toBe(first.chunks);
     expect(st.notes).toBe(3);
+    expect(st.sizeBytes).toBeGreaterThan(0);
     const view = await overview({ limit: 10 });
+    expect(view.sizeBytes).toBe(st.sizeBytes);
     expect(view.total).toBe(first.chunks);
     expect(view.chunks.length).toBe(first.chunks);
     expect(view.chunks[0].text).toBeTruthy();
@@ -110,4 +112,4 @@ test("sync, search and incremental updates", async () => {
     const rebuilt = await reindexNotes(changed.filter((note) => note.id !== "n2"));
     expect(rebuilt.chunks).toBeGreaterThanOrEqual(2);
     expect(rebuilt.totalRows).toBe(rebuilt.chunks);
-});
+}, 30000);

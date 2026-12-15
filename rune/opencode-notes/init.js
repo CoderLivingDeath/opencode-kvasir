@@ -3602,6 +3602,14 @@ module.exports = plugin.defineWindow((ctx) => {
 
 
 
+    function formatBytes(bytes) {
+        const value = Number(bytes) || 0;
+        if (value < 1024) return value + " B";
+        if (value < 1024 * 1024) return (value / 1024).toFixed(1) + " KB";
+        if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + " MB";
+        return (value / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+    }
+
     function renderDbOverview() {
         if (!dbOverview && dbOverviewLoading) {
             return ui.col({ key: "db-overview-loading", w: "full", grow: 1, minH: 0, align: "center", justify: "center", pt: 8 }, [
@@ -3631,7 +3639,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 ]),
                 weak((info.model || "model") + " · " + info.dim + " dim · " + (info.dtype || "") + " · " + (info.table || "table")),
                 ui.text("DB: " + (info.dbDir || ""), { size: 10, color: "text-weaker", w: "full", wrap: true }),
-                weak((info.notes || 0) + (info.notes === 1 ? " note" : " notes") + " · " + (info.rows || 0) + (info.rows === 1 ? " chunk" : " chunks")),
+                weak((info.notes || 0) + (info.notes === 1 ? " note" : " notes") + " · " + (info.rows || 0) + (info.rows === 1 ? " chunk" : " chunks") + " · DB size " + formatBytes(info.sizeBytes)),
                 ...(dbOverviewError ? [ui.text("Error: " + dbOverviewError, { size: 11, color: "status-danger", w: "full", wrap: true })] : []),
             ]),
             ...(chunks.length ? [ui.col({

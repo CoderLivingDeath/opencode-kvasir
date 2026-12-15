@@ -38,6 +38,27 @@ function sqlString(value: string): string {
     return "'" + String(value).replace(/'/g, "''") + "'";
 }
 
+function directorySize(dir: string): number {
+    let total = 0;
+    let entries: fs.Dirent[] = [];
+    try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+        return 0;
+    }
+    for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+            total += directorySize(full);
+        } else if (entry.isFile()) {
+            try {
+                total += fs.statSync(full).size;
+            } catch {}
+        }
+    }
+    return total;
+}
+
 async function ensureFts(table: any): Promise<void> {
     try {
         const indices = typeof table.listIndices === "function" ? await table.listIndices() : [];
@@ -297,7 +318,10 @@ export async function status() {
             }
         }
     } catch (error: any) {
-        return { ...info, dbDir: dbDir(), table: TABLE_NAME, hasTable: false, rows: 0, notes: 0, error: String(error?.message || error) };
+        return {
+            ...info, dbDir: dbDir(), table: TABLE_NAME, hasTable: false, rows: 0, notes: 0,
+            sizeBytes: directorySize(dbDir()), error: String(error?.message || error),
+        };
     }
-    return { ...info, dbDir: dbDir(), table: TABLE_NAME, hasTable, rows, notes };
+    return { ...info, dbDir: dbDir(), table: TABLE_NAME, hasTable, rows, notes, sizeBytes: directorySize(dbDir()) };
 }

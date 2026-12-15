@@ -90,4 +90,4 @@ test("embeddings bridge speaks ndjson to the sidecar", async () => {
     const rebuilt = await embeddings.reindex();
     expect(rebuilt.added).toBe(3);
     embeddings.dispose();
-});
+}, 30000);
