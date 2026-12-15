@@ -124,18 +124,21 @@ function initialNotes() {
 
 function initialStorageSettings() {
     return {
-        version: 1, mode: "legacy", vaultId: null, vaultPath: null, tasksPath: null, indexPath: null,
-        bindings: {}, previous: null,
+        version: 2, mode: "vault", vaultId: null, vaultPath: null, tasksPath: null, indexPath: null,
+        bindings: {}, agentTools: true,
     };
 }
 
 function notesStores(ctx) {
     const Store = ctx.GetService("Store");
-    return {
-        notes: Store.Value("notes", initialNotes()),
-        toolsEnabled: Store.Value("agent-tools", true),
-        storageSettings: Store.Value("storage-settings", initialStorageSettings()),
+    const storageSettings = Store.Value("storage-settings", initialStorageSettings());
+    const toolsEnabled = {
+        Get: () => storageSettings.Get().agentTools !== false,
+        Set: (next) => storageSettings.Set({ ...storageSettings.Get(), agentTools: !!next }),
+        Version: () => storageSettings.Version(),
+        Changed: storageSettings.Changed,
     };
+    return { storageSettings, toolsEnabled };
 }
 
 function taskPropsOf(item) {

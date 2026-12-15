@@ -485,7 +485,7 @@ export function checkStorage(params: any = {}): any {
     if (tasks.unreadable) errors.push({ field: "tasksPath", code: "UNREADABLE", message: "Cannot read tasks folder: " + paths.tasksPath });
     if (tasks.manifestError) errors.push({ field: "tasksPath", code: tasks.manifestError, message: "Tasks manifest is damaged: " + path.join(paths.tasksPath, "manifest.json") });
     if (tasks.idMismatch) errors.push({ field: "tasksPath", code: "VAULT_ID_MISMATCH", message: "Tasks folder belongs to another vault (" + tasks.vaultId + "). Choose a separate import instead of connecting." });
-    if (tasks.foreign) errors.push({ field: "tasksPath", code: "FOREIGN_TASKS", message: "Tasks folder has data without manifest.json; migrate or choose another folder: " + paths.tasksPath });
+    if (tasks.foreign) errors.push({ field: "tasksPath", code: "FOREIGN_TASKS", message: "Tasks folder has data without manifest.json; choose another folder: " + paths.tasksPath });
     if (tasksCheck.exists && !tasksCheck.isDir) errors.push({ field: "tasksPath", code: "NOT_DIRECTORY", message: "Tasks path is not a folder: " + paths.tasksPath });
     const tasksWritable = tasksCheck.exists ? tasksCheck.writable : tasksCheck.ancestorWritable;
     const tasksInReadOnlyVault = paths.tasksRelative && vault.exists && !vaultWritable;
@@ -501,7 +501,7 @@ export function checkStorage(params: any = {}): any {
     const free = freeBytes(paths.vaultPath);
     const needBytes = vault.markdownCount * 4096 + tasks.taskCount * 1024;
     if (vaultCheck.exists && free !== undefined && free < 1024 * 1024) warnings.push({ field: "vaultPath", code: "LOW_DISK_SPACE", message: "Very little free space on the vault drive." });
-    else if (vaultCheck.exists && free !== undefined && free < needBytes) warnings.push({ field: "vaultPath", code: "LOW_DISK_SPACE", message: "Not enough free space may be available for migration." });
+    else if (vaultCheck.exists && free !== undefined && free < needBytes) warnings.push({ field: "vaultPath", code: "LOW_DISK_SPACE", message: "Not enough free space may be available for the Vault." });
 
     let state = "ready";
     if (errors.some((e) => ["SAME_ROOT", "NESTED_ROOT", "VAULT_ID_MISMATCH", "FOREIGN_TASKS", "CORRUPT_MANIFEST", "INVALID_MANIFEST", "UNSUPPORTED_FORMAT_VERSION"].includes(e.code))) state = "conflict";
@@ -513,7 +513,6 @@ export function checkStorage(params: any = {}): any {
     const actions: string[] = [];
     if (vault.exists && (vault.markdownCount > 0 || (vault.initialized && !vault.empty))) actions.push("connect");
     if (!vault.exists || vault.empty || vault.markdownCount === 0) actions.push("create");
-    actions.push("migrate");
     return {
         ok: errors.length === 0,
         state,
@@ -1942,28 +1941,12 @@ function rebuildNoteFromContent(session: StorageSession, id: string, relPath: st
     };
 }
 
-function legacyMapping(session: StorageSession, id: string): any | null {
-    try {
-        const journalFile = path.join(session.paths.vaultPath, ".rune-vault", "migration-journal.json");
-        const parsed = readJsonFile(journalFile);
-        if (!parsed.ok || !parsed.data) return null;
-        const entries = Array.isArray(parsed.data.entries) ? parsed.data.entries : [];
-        const found = entries.find((entry: any) => entry.legacyId === id && entry.status === "verified");
-        if (found) return { noteId: found.noteId || null, taskId: found.taskId || null };
-        const any = entries.find((entry: any) => entry.legacyId === id || entry.noteId === id || entry.taskId === id);
-        return any ? { noteId: any.noteId || null, taskId: any.taskId || null } : null;
-    } catch { return null; }
-}
+
 
 function resolveNoteId(session: StorageSession, id: string | undefined | null): RawNote | null {
     if (!id) return null;
     const direct = session.raw.notes.get(String(id));
     if (direct) return direct;
-    const legacy = legacyMapping(session, String(id));
-    if (legacy?.noteId) {
-        const byNote = session.raw.notes.get(legacy.noteId);
-        if (byNote) return byNote;
-    }
     return null;
 }
 
@@ -1971,11 +1954,6 @@ function resolveTaskId(session: StorageSession, id: string | undefined | null): 
     if (!id) return null;
     const direct = session.raw.tasks.get(String(id));
     if (direct) return direct;
-    const legacy = legacyMapping(session, String(id));
-    if (legacy?.taskId) {
-        const byTask = session.raw.tasks.get(legacy.taskId);
-        if (byTask) return byTask;
-    }
     return null;
 }
 

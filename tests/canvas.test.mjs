@@ -5,12 +5,12 @@ import G from "../rune/opencode-notes/canvas-geometry.js";
 const boxA = { id: "a", type: "rect", x: 0, y: 0, w: 100, h: 80 };
 const boxB = { ...boxA, id: "b", x: 300 };
 const boxes = new Map([["a", boxA], ["b", boxB]]);
-const legacyLine = { type: "arrow", from: "a", to: "b" };
-assert.deepEqual(G.route(legacyLine, boxes), [{ x: 100, y: 40 }, { x: 300, y: 40 }]);
+const oldLine = { type: "arrow", from: "a", to: "b" };
+assert.deepEqual(G.route(oldLine, boxes), [{ x: 100, y: 40 }, { x: 300, y: 40 }]);
 boxB.x = 0;
 boxB.y = 250;
-assert.deepEqual(G.route(legacyLine, boxes)[0], { x: 50, y: 80 });
-assert.deepEqual(G.route({ ...legacyLine, fromSide: "e" }, boxes)[0], { x: 100, y: 40 });
+assert.deepEqual(G.route(oldLine, boxes)[0], { x: 50, y: 80 });
+assert.deepEqual(G.route({ ...oldLine, fromSide: "e" }, boxes)[0], { x: 100, y: 40 });
 assert.equal(G.attach(boxes, { x: 49, y: 40 }, 10).side, "auto");
 assert.equal(G.attach(boxes, { x: 101, y: 0 }, 10).side, "ne");
 assert.equal(G.recognize({ type: "pen", points: ["nw", "ne", "se", "sw", "nw"].map(k => G.handle(boxA, k)) }).type, "rect");
@@ -26,7 +26,7 @@ const polyline = [{ x: 0, y: 0 }, ...via, { x: 120, y: 80 }];
 assert.deepEqual(G.onPath(polyline), via[1]);
 assert.deepEqual(G.project(polyline, { x: 70, y: 85 }, via), { index: 2, t: 0.75 });
 for (const style of ["curve", "elbow", "straight"]) {
-    const points = G.route({ ...legacyLine, style, bends: via }, boxes);
+    const points = G.route({ ...oldLine, style, bends: via }, boxes);
     assert.ok(via.every(p => points.includes(p)));
     if (style === "elbow") assert.ok(points.every((p,i) => !i || p.x === points[i-1].x || p.y === points[i-1].y));
 }
@@ -53,7 +53,7 @@ const render = createCanvas({
     changed: { Fire() {} }, openNote: (id) => { opened = id; }, readOverlay: () => [],
     showStorageError: (error) => { throw error; },
     storage: {
-        get: () => data, status: () => ({}), mode: () => "legacy",
+        get: () => data, status: () => ({}), mode: () => "vault",
         saveCanvas(key, revision, items) {
             assert.equal(revision, data.canvases[key]?.revision || 0);
             data.canvases[key] = { revision: revision + 1, items };
@@ -215,7 +215,7 @@ assert.deepEqual(items()[0].fromPoint, { x: 110, y: 160 });
 assert.deepEqual(items()[0].toPoint, { x: 430, y: 260 });
 const pathParts = () => draw().filter(n => n.props?.key?.startsWith("path-")).map(n => n.props);
 await drag(650, 400);
-const identity = JSON.stringify(["legacy", "", "scope:global"]);
+const identity = JSON.stringify(["vault", "", "scope:global"]);
 const aiLine = () => draw().find(n => n.props.key === "path-" + items()[0].id + "-ai");
 assert.ok(!aiLine());
 aiTargets.add(identity + ":" + items()[0].id);

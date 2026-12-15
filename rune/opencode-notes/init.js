@@ -1,6 +1,6 @@
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
-const { cardIndexAt, columnColors, columnsOf, fieldsOf, folderProject, matchesProject, projectFolders, hasNote, taskFields, inScope, noteColumn, noteParts, notePreview, notesStores, normProject, noteTemplate, projectTitle, nextOrder, nextTimestamp, setNoteProp, taskPropsOf, taskTitleOf, initialNotes } = require("./model");
+const { cardIndexAt, columnColors, columnsOf, fieldsOf, folderProject, matchesProject, projectFolders, hasNote, taskFields, inScope, noteColumn, noteParts, notePreview, notesStores, normProject, noteTemplate, projectTitle, nextOrder, nextTimestamp, setNoteProp, taskPropsOf, taskTitleOf } = require("./model");
 const { registerNotesTools } = require("./tools");
 const { createNotesEmbeddings } = require("./embeddings");
 const { createNotesStorage, readTtl } = require("./storage");
@@ -15,7 +15,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const { App, Dialog, I18n, Images, Layout, Menu, Popover, Server, Sessions, System, Tabs, Theme, Workspace } = ctx.services;
     const stores = notesStores(ctx);
     const { toolsEnabled } = stores;
-    const legacyStore = stores.notes;
     const storage = createNotesStorage(ctx, stores);
     const { notes } = storage;
     const embeddings = createNotesEmbeddings(ctx, notes);
@@ -5390,7 +5389,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     const agentSetting = {
-        id: "agent-tools", title: "Enable Kvasir agent tools",
+        id: "kvasir-tools", title: "Enable Kvasir agent tools",
         description: "Let agents read and edit notes, tasks, sources, the graph and the canvas.",
     };
     ctx.AddLinkHandler({
@@ -5468,10 +5467,6 @@ module.exports = plugin.defineWindow((ctx) => {
     let storageChecking = false;
     let storageApplying = false;
     let storageActionMessage = "";
-    let migrationPreviewState = null;
-    let migrationResult = null;
-    let migrationError = "";
-    let migrationBusy = false;
     let syncingStorageEditors = false;
 
     function fallbackStorageDefaults() {
@@ -5665,141 +5660,11 @@ module.exports = plugin.defineWindow((ctx) => {
         storageTick.Fire();
     }
 
-    function migrationTarget(candidate) {
-        return { vaultPath: candidate.vaultPath, tasksPath: candidate.tasksPath, indexPath: candidate.indexPath };
-    }
-
-    async function previewMigrationDraft() {
-        const candidate = draftCandidate();
-        if (!candidate.vaultPath) { migrationError = "Choose a notes folder (Vault) first."; notify("warning", migrationError); storageTick.Fire(); return; }
-        migrationBusy = true;
-        migrationError = "";
-        storageTick.Fire();
-        try {
-            flush();
-            const exportData = legacyStore.Get();
-            const target = migrationTarget(candidate);
-            const exported = await storage.migrationExport(exportData, { target });
-            const preview = await storage.migrationPreview(exportData, target, { expectedChecksum: exported.checksum });
-            migrationPreviewState = { preview, exported };
-            notify(preview.warnings?.length || preview.conflicts?.length ? "warning" : "success", "Migration preview is ready");
-        } catch (error) {
-            migrationError = storageErrorText(error);
-            notify("error", migrationError);
-            migrationPreviewState = null;
-        } finally {
-            migrationBusy = false;
-            storageTick.Fire();
-        }
-    }
-
-    async function runMigrationDraft() {
-        if (!migrationPreviewState) return;
-        const candidate = draftCandidate();
-        migrationBusy = true;
-        migrationError = "";
-        storageTick.Fire();
-        try {
-            flush();
-            const { exported } = migrationPreviewState;
-            const exportData = legacyStore.Get();
-            const target = migrationTarget(candidate);
-            const result = await storage.migrationRun(exportData, target, { expectedChecksum: exported.checksum, backupPath: exported.path });
-            const bindings = {};
-            for (const [legacyPath, projectId] of Object.entries(result.bindings || {})) bindings[projectId] = legacyPath;
-            await storage.applyStorage({
-                vaultPath: result.target.vaultPath,
-                tasksPath: result.target.tasksRelative ? null : result.target.tasksPath,
-                indexPath: result.target.indexSetting,
-                bindings,
-            }, { vaultId: result.vaultId, create: true });
-            migrationResult = result;
-            migrationPreviewState = null;
-            storageDraft = null;
-            storageDraftTouched = false;
-            storageCheckResult = null;
-            storageActionMessage = "Migration finished and verified.";
-            notify("success", storageActionMessage);
-            changed.Fire();
-        } catch (error) {
-            migrationError = storageErrorText(error);
-            notify("error", migrationError);
-        } finally {
-            migrationBusy = false;
-            storageTick.Fire();
-        }
-    }
-
-    async function clearLegacyNotesStore() {
-        if (!storage.isVault()) {
-            await Dialog.ConfirmAsync({
-                title: "Clear Rune Store", body: "Connect a file Vault (vault mode) first. In legacy mode, clearing would delete your current notes.",
-                confirmLabel: "OK",
-            });
-            return;
-        }
-        const confirmed = await Dialog.ConfirmAsync({
-            title: "Clear legacy Kvasir data in SQLite?",
-            body: "Only the «notes» store is cleared (old notes, sources, board and folders). Kvasir settings, storage settings, project bindings and Vault files stay unchanged. This cannot be undone.",
-            destructive: true, confirmLabel: "Clear",
-        });
-        if (!confirmed) return;
-        try {
-            legacyStore.Set(initialNotes());
-            storageActionMessage = "Legacy «notes» data was cleared from the Rune Store.";
-            notify("success", storageActionMessage);
-            storageTick.Fire();
-            changed.Fire();
-        } catch (error) { showStorageError(error); }
-    }
-
-    async function rollbackMigrationDraft() {
-        const confirmed = await Dialog.ConfirmAsync({
-            title: "Roll back to the previous Store?",
-            body: "New files are kept in a separate snapshot. Changes made in file mode do not automatically return to the old Store.",
-            confirmLabel: "Roll back",
-        });
-        if (!confirmed) return;
-        migrationBusy = true;
-        migrationError = "";
-        storageTick.Fire();
-        try {
-            flush();
-            const applied = storage.settings();
-            if (storage.isVault() && applied.vaultPath) {
-                await storage.migrationRollback({
-                    vaultPath: applied.vaultPath, tasksPath: applied.tasksPath, indexPath: applied.indexPath,
-                });
-            }
-            await storage.switchToLegacy({ restorePrevious: true });
-            storageDraft = null;
-            storageDraftTouched = false;
-            storageCheckResult = null;
-            migrationPreviewState = null;
-            migrationResult = null;
-            storageActionMessage = "The previous Rune Store is active. New files were kept in a snapshot.";
-            notify("success", storageActionMessage);
-            changed.Fire();
-            await Dialog.ConfirmAsync({
-                title: "Rollback complete",
-                body: "The previous configuration is restored. New files were not deleted; changes made in file mode did not automatically return to the old Store.",
-                confirmLabel: "OK",
-            });
-        } catch (error) {
-            migrationError = storageErrorText(error);
-            notify("error", migrationError);
-        } finally {
-            migrationBusy = false;
-            storageTick.Fire();
-        }
-    }
-
     function storageStateLabel(info, check) {
         if (storageChecking || storageApplying) return "checking…";
         if (storageCheckError) return "error: " + storageCheckError;
-        const state = check ? check.state : (info.status || "legacy");
+        const state = check ? check.state : (info.status || "disconnected");
         return ({
-            legacy: "legacy (current Rune Store)",
             ready: "ready to create",
             detected: "existing Vault found",
             connected: "connected",
@@ -5832,7 +5697,6 @@ module.exports = plugin.defineWindow((ctx) => {
         const errors = (check && check.errors) || [];
         const warnings = (check && check.warnings) || [];
         const details = check && check.details ? check.details : null;
-        const preview = migrationPreviewState && migrationPreviewState.preview;
         const rows = [
             ui.settingsRow(agentSetting, ui.switch({
                 checked: toolsEnabled.Get(), label: agentSetting.title,
@@ -5916,7 +5780,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 ...(details ? [ui.col({ gap: 1 }, [
                     weak("Found: " + (check.detected?.notes ?? details.vault?.markdownCount ?? 0) + " notes, " + (check.detected?.tasks ?? details.tasks?.taskCount ?? 0) + " tasks, " + (check.detected?.attachments ?? details.vault?.attachmentsCount ?? 0) + " attachments" + (check.detected?.indexSizeBytes ? ", index " + formatBytes(check.detected.indexSizeBytes) : "")),
                     weak("Writable: Vault " + (details.vault?.writable ? "yes" : "no") + " · tasks " + (details.tasks?.writable ? "yes" : "no") + " · index " + (details.index?.writable ? "yes" : "no")),
-                    ...(check.actions || []).map((action) => weak("Option: " + ({ connect: "connect existing", create: "create new", migrate: "migrate current data" }[action] || action))),
+                    ...(check.actions || []).map((action) => weak("Option: " + ({ connect: "connect existing", create: "create new" }[action] || action))),
                 ])] : []),
                 ...(errors.length ? [ui.col({ gap: 1 }, errors.map((item, index) => ui.text("✕ " + (item.message || item.code), { key: "storage-error-" + index, size: 11, color: "status-danger", wrap: true })))] : []),
                 ...(warnings.length ? [ui.col({ gap: 1 }, warnings.map((item, index) => ui.text("! " + (item.message || item.code), { key: "storage-warning-" + index, size: 11, color: "status-warning", wrap: true })))] : []),
@@ -5936,26 +5800,6 @@ module.exports = plugin.defineWindow((ctx) => {
                     button("Open", () => openStorageFolder(project.path), { variant: "ghost" }),
                 ])
             ))),
-            ui.settingsRow({ id: "storage-legacy-cleanup", title: "Legacy Rune Store data (SQLite)", description: "Clears only the notes store after moving to Vault; storage settings and Vault files are untouched." },
-                ui.row({ gap: 4, wrap: true, align: "center" }, [
-                    button("Clear legacy notes…", () => clearLegacyNotesStore(), { variant: "ghost" }),
-                ])),
-            ui.settingsRow({ id: "storage-migration", title: "Migrate from the current Rune Store", description: "Preview without writing to target folders; the export is kept outside them." }, ui.col({ gap: 4, w: "full" }, [
-                ui.row({ gap: 4, wrap: true, w: "full" }, [
-                    button(migrationBusy ? "…" : "Preview migration", () => previewMigrationDraft(), { variant: "neutral" }),
-                    button("Run migration", () => runMigrationDraft(), { variant: "primary", enabled: !!(migrationPreviewState && migrationPreviewState.preview && migrationPreviewState.preview.ok) && !migrationBusy }),
-                    button("Roll back", () => rollbackMigrationDraft(), { variant: "ghost", enabled: !migrationBusy }),
-                ]),
-                migrationError ? ui.text("✕ " + migrationError, { size: 11, color: "status-danger", wrap: true }) : null,
-                ...(migrationPreviewState && migrationPreviewState.exported ? [weak("Export backup: " + migrationPreviewState.exported.path + " · SHA-256 " + String(migrationPreviewState.exported.checksum).slice(0, 16) + "…")] : []),
-                ...(preview ? [ui.col({ gap: 1 }, [
-                    weak("Will process: " + preview.counts.notes + " notes, " + preview.counts.tasks + " tasks, " + preview.counts.pairs + " pairs, " + preview.counts.sources + " sources, " + preview.counts.folders + " folders, " + preview.counts.fields + " fields, " + preview.counts.columns + " columns, " + preview.counts.deleted + " deleted skipped."),
-                    preview.conflicts.length ? ui.text("Conflicts: " + preview.conflicts.length + " (new names will be used: " + preview.conflicts.slice(0, 3).map((item) => item.resolvedPath || item.message).join("; ") + ")", { size: 11, color: "status-warning", wrap: true }) : weak("No conflicts or overwrites."),
-                    ...(preview.errors || []).map((item, index) => ui.text("✕ " + (item.message || item.code), { key: "migration-error-" + index, size: 11, color: "status-danger", wrap: true })),
-                    ...(preview.warnings || []).slice(0, 6).map((item, index) => ui.text("! " + (typeof item === "string" ? item : (item.message || item.code || JSON.stringify(item))), { key: "migration-warning-" + index, size: 11, color: "status-warning", wrap: true })),
-                ])] : []),
-                ...(migrationResult ? [weak("Migration: " + (migrationResult.verification ? "verified, " + migrationResult.verification.records + " records, " + migrationResult.verification.mdCount + " .md files, " + migrationResult.verification.cardCount + " cards, " + migrationResult.verification.pairCount + " pairs" : "done") + (migrationResult.already ? " (repeated run, no duplicates)" : ""))] : []),
-            ])),
         ];
         return ui.settingsList({}, rows.filter(Boolean));
     }

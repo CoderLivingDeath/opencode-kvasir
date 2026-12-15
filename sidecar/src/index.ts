@@ -9,7 +9,6 @@ import {
     sourceSave, storageChanges, storageDefaults, storageRestore, storageStatus, storageTrash, taskLink, taskSave,
     updateBindings, draftSave, draftList, draftClear,
 } from "./storage";
-import { migrationExport, migrationPreview, migrationRollback, migrationRun } from "./migrate";
 
 function logFile(): string {
     const base = process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share");
@@ -60,10 +59,6 @@ async function dispatch(method: string, params: any) {
     if (method === "folder.remove") return folderSave({ ...(params || {}), remove: true });
     if (method === "graph.save") return graphSave(params || {});
     if (method === "project.save") return projectSave(params || {});
-    if (method === "migration.preview") return migrationPreview(params || {});
-    if (method === "migration.export") return migrationExport(params || {});
-    if (method === "migration.run") return migrationRun(params || {});
-    if (method === "migration.rollback") return migrationRollback(params || {});
     if (method === "index.configure") {
         if (params && params.vaultId) {
             setIndexConfig({ rootDir: params.rootDir || params.indexPath, vaultId: params.vaultId });
@@ -85,7 +80,7 @@ let indexing = 0;
 const mutatingMethods = new Set([
     "sync", "reindex", "storage.open", "storage.close", "storage.trash", "storage.restore", "storage.bindings",
     "note.save", "note.move", "task.save", "task.link", "board.save", "source.save", "source.remove",
-    "folder.save", "folder.remove", "graph.save", "project.save", "migration.export", "migration.run", "migration.rollback",
+    "folder.save", "folder.remove", "graph.save", "project.save",
     "index.configure", "draft.save", "draft.clear",
 ]);
 

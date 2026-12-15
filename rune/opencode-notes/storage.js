@@ -9,8 +9,9 @@ function normalizeSettings(raw) {
     return {
         ...initialStorageSettings(),
         ...value,
-        version: 1,
-        mode: value.mode === "vault" ? "vault" : "legacy",
+        version: 2,
+        mode: "vault",
+        agentTools: value.agentTools !== false,
         bindings: value.bindings && typeof value.bindings === "object" ? { ...value.bindings } : {},
     };
 }
@@ -30,8 +31,6 @@ function createMemoryStore(initial) {
 const readTtl = 8000;
 
 function createNotesStorage(ctx, stores = {}) {
-    const legacyNotes = stores.notes;
-    const toolsEnabled = stores.toolsEnabled;
     let embeddings = stores.embeddings || null;
     let settingsStore = stores.storageSettings;
     if (!settingsStore) {
@@ -43,7 +42,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
     if (!settingsStore) settingsStore = createMemoryStore(initialStorageSettings());
     let settings = normalizeSettings(settingsStore.Get());
-    let mode = settings.mode;
+    let mode = "vault";
     let client = null;
     let activeVaultId = null;
     let lastRevision = 0;
@@ -51,7 +50,7 @@ function createNotesStorage(ctx, stores = {}) {
     const ephemeralNotes = new Map();
     const chunkReads = new Map();
     const ghostNotes = new Map();
-    let statusState = { mode, status: mode === "vault" ? "connecting" : "legacy", error: "", readOnly: false, indexing: false, paths: null, meta: null };
+    let statusState = { mode: "vault", status: "connecting", error: "", readOnly: false, indexing: false, paths: null, meta: null };
     let refreshing = null;
     let refreshQueued = false;
     let lastAppliedCheck = null;
@@ -73,7 +72,7 @@ function createNotesStorage(ctx, stores = {}) {
         else client = createSidecarClient(ctx);
         client.onEvent((event) => {
             if (!event || event.event !== "storage.changes") return;
-            if (mode !== "vault" || (event.vaultId && event.vaultId !== activeVaultId)) return;
+            if (event.vaultId && event.vaultId !== activeVaultId) return;
             refreshFromSidecar().catch(() => {});
         });
         client.onDisconnect(() => {
@@ -89,9 +88,6 @@ function createNotesStorage(ctx, stores = {}) {
         localVersion++;
         for (const listener of [...listeners]) { try { listener(); } catch {} }
         if (vaultSignal) { try { vaultSignal.Fire(); } catch {} }
-        if (mode === "legacy" && legacyNotes && legacyNotes.Changed && typeof legacyNotes.Changed.Fire === "function") {
-            // legacy store itself fires its own Changed listeners; connect below handles propagation.
-        }
     }
 
     function subscribe(listener) {
@@ -99,34 +95,18 @@ function createNotesStorage(ctx, stores = {}) {
         return () => listeners.delete(listener);
     }
 
-    function legacyChangedConnect(listener) {
-        if (legacyNotes && legacyNotes.Changed && typeof legacyNotes.Changed.Connect === "function") {
-            return legacyNotes.Changed.Connect(listener);
-        }
-        return subscribe(listener);
-    }
-
     const notesFacade = {
-        Get: () => (mode === "vault" ? vaultData : legacyNotes.Get()),
-        Set: (next) => {
-            if (mode === "vault") throw new Error("Direct Store writes are disabled in vault mode; use storage operations.");
-            return legacyNotes.Set(next);
-        },
-        Version: () => (mode === "vault" ? localVersion : (legacyNotes && typeof legacyNotes.Version === "function" ? legacyNotes.Version() : 0)),
-        Changed: {
-            Connect: (listener) => {
-                const unsubscribeLocal = subscribe(() => { if (mode === "vault") listener(); });
-                const unsubscribeLegacy = legacyNotes && legacyNotes.Changed ? legacyChangedConnect(() => { if (mode !== "vault") listener(); }) : null;
-                return () => { unsubscribeLocal(); if (typeof unsubscribeLegacy === "function") unsubscribeLegacy(); };
-            },
-        },
+        Get: () => vaultData,
+        Set: () => { throw new Error("Direct Store writes are disabled; use storage operations."); },
+        Version: () => localVersion,
+        Changed: { Connect: subscribe },
     };
 
     function persistSettings(next) {
         if (settings.mode !== next.mode || settings.vaultId !== next.vaultId) chunkReads.clear();
         settings = normalizeSettings(next);
         settingsStore.Set(settings);
-        mode = settings.mode;
+        mode = "vault";
     }
 
     function pruneEphemeral() {
@@ -205,7 +185,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     async function refreshFromSidecar() {
-        if (mode !== "vault" || !activeVaultId) return null;
+        if (!activeVaultId) return null;
         if (refreshing) { refreshQueued = true; return refreshing; }
         refreshing = (async () => {
             try {
@@ -292,14 +272,15 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     async function start() {
-        if (mode !== "vault") {
-            statusState = { mode: "legacy", status: "legacy", error: "", readOnly: false, indexing: false, paths: null, meta: null };
-            return statusState;
+        if (!settings.vaultPath) {
+            statusState = { mode: "vault", status: "disconnected", error: "", readOnly: false, indexing: false, paths: settings, meta: vaultData.meta || null };
+            fire();
+            return statusInfo();
         }
         try {
             await openActiveVault({ reindex: false });
         } catch {}
-        return storage.statusInfo();
+        return statusInfo();
     }
 
     function normalizeCandidate(candidate = {}) {
@@ -346,14 +327,14 @@ function createNotesStorage(ctx, stores = {}) {
         const targetIndexPath = checked.paths.indexSetting;
         // If only index/tasks/vault changes, open the checked target; preserve old configuration until success.
         const nextSettings = {
-            version: 1,
+            version: 2,
             mode: "vault",
+            agentTools: settingsStore.Get().agentTools !== false,
             vaultId: options.vaultId || (String(targetVaultPath).toLowerCase() === String(settings.vaultPath || "").toLowerCase() ? settings.vaultId : null),
             vaultPath: targetVaultPath,
             tasksPath: targetTasksPath,
             indexPath: targetIndexPath,
             bindings: normalized.bindings || settings.bindings || {},
-            previous: settings.mode === "legacy" ? { ...settings } : (settings.previous || { ...settings }),
         };
         const clientHandle = getClient();
         try {
@@ -374,14 +355,12 @@ function createNotesStorage(ctx, stores = {}) {
                 tasksPath: result.paths.tasksSetting ?? null,
                 indexPath: result.paths.indexSetting ?? null,
             };
-            const indexChanged = settings.mode === "vault" &&
-                (String(settings.vaultId || "") !== String(committed.vaultId) || normProject(settings.indexPath) !== normProject(committed.indexPath));
-            if (settings.mode === "vault" && String(settings.vaultId || "") !== String(committed.vaultId)) {
+            const indexChanged = String(settings.vaultId || "") !== String(committed.vaultId) ||
+                normProject(settings.indexPath) !== normProject(committed.indexPath);
+            if (String(settings.vaultId || "") !== String(committed.vaultId)) {
                 try { if (activeVaultId) await clientHandle.request("storage.close", { vaultId: activeVaultId }, 10000); } catch {}
             }
-            const previousMode = mode;
             persistSettings(committed);
-            mode = "vault";
             activeVaultId = resolvedVaultId;
             lastRevision = result.revision;
             applySnapshot(result.data, result.meta);
@@ -396,7 +375,7 @@ function createNotesStorage(ctx, stores = {}) {
             };
             fire();
             if (embeddings) {
-                if (indexChanged || previousMode !== "vault") {
+                if (indexChanged) {
                     statusState = { ...statusState, status: "indexing", indexing: true };
                     fire();
                     embeddings.reindex().then(() => {
@@ -412,59 +391,6 @@ function createNotesStorage(ctx, stores = {}) {
         } catch (error) {
             throw error;
         }
-    }
-
-    async function switchToLegacy(options = {}) {
-        const previous = options.restorePrevious ? settings.previous : null;
-        if (activeVaultId) {
-            try { await getClient().request("storage.close", { vaultId: activeVaultId }, 10000); } catch {}
-        }
-        activeVaultId = null;
-        lastRevision = 0;
-        const next = previous && previous.mode === "legacy"
-            ? { ...previous, version: 1, mode: "legacy", previous: null }
-            : { ...settings, mode: "legacy" };
-        persistSettings(next);
-        mode = "legacy";
-        vaultData = { ...initialNotes(), meta: { status: "legacy", errors: [], broken: [], missingNotes: [], warnings: [] } };
-        try { if (client) await client.request("index.configure", { vaultId: null }, 10000); } catch {}
-        statusState = { mode: "legacy", status: "legacy", error: "", readOnly: false, indexing: false, paths: null, meta: null };
-        fire();
-        return statusInfo();
-    }
-
-    async function migrationExport(exportData, options = {}) {
-        return getClient().request("migration.export", {
-            exportData, backupDir: options.backupDir || undefined,
-            vaultPath: settings.vaultPath || options.vaultPath,
-            tasksPath: settings.tasksPath, indexPath: settings.indexPath,
-            target: options.target,
-        }, 120000);
-    }
-
-    async function migrationPreview(exportData, target, options = {}) {
-        const payload = {
-            exportData, backupDir: options.backupDir || undefined,
-            vaultPath: target && target.vaultPath, tasksPath: target && target.tasksPath, indexPath: target && target.indexPath,
-        };
-        if (options.expectedChecksum) payload.expectedChecksum = options.expectedChecksum;
-        return getClient().request("migration.preview", payload, 120000);
-    }
-
-    async function migrationRun(exportData, target, options = {}) {
-        return getClient().request("migration.run", {
-            exportData, expectedChecksum: options.expectedChecksum || undefined,
-            backupDir: options.backupDir || undefined, backupPath: options.backupPath || undefined,
-            vaultPath: target && target.vaultPath, tasksPath: target && target.tasksPath, indexPath: target && target.indexPath,
-            vaultId: options.vaultId || undefined,
-        }, 600000);
-    }
-
-    async function migrationRollback(target, options = {}) {
-        return getClient().request("migration.rollback", {
-            backupDir: options.backupDir || undefined,
-            vaultPath: target && target.vaultPath, tasksPath: target && target.tasksPath, indexPath: target && target.indexPath,
-        }, 120000);
     }
 
     async function bindProjects(map) {
@@ -499,8 +425,7 @@ function createNotesStorage(ctx, stores = {}) {
     async function ensureProject(directory) {
         const norm = normProject(directory);
         if (!norm) return null;
-        if (mode !== "vault") return norm;
-        const existing = findProjectBindingId(norm);
+                const existing = findProjectBindingId(norm);
         if (existing) return existing;
         const result = await getClient().request("project.save", {
             vaultId: activeVaultId,
@@ -526,16 +451,6 @@ function createNotesStorage(ctx, stores = {}) {
         return ensureProject(norm);
     }
 
-    function legacyCheckedFolder(data, kind, id) {
-        if (id === undefined) return undefined;
-        const value = String(id || "").trim();
-        if (!value) return null;
-        const key = kind === "source" ? "sourceFolders" : "folders";
-        const list = Array.isArray(data[key]) ? data[key] : [];
-        if (!list.some((folder) => folder.id === value)) throw new Error("Unknown folder: " + value);
-        return value;
-    }
-
     function resolveVaultRecord(id) {
         return vaultData.notes.find((item) => item.id === id || item.noteId === id || item.taskId === id);
     }
@@ -552,40 +467,8 @@ function createNotesStorage(ctx, stores = {}) {
 
     // ---------- Notes operations ----------
 
-    function legacyCreateNote(args = {}) {
-        const data = legacyNotes.Get();
-        const now = Date.now();
-        const isTask = args.isTask === true;
-        const body = typeof args.body === "string" ? args.body : isTask ? noteTemplate(fieldsOf(data)) : "";
-        const note = {
-            id: args.id || randomId(),
-            title: args.title === undefined ? "" : String(args.title),
-            body,
-            project: args.project === undefined ? null : args.project,
-            folderId: legacyCheckedFolder(data, "note", args.folderId) ?? null,
-            sourceIds: Array.isArray(args.sourceIds) ? args.sourceIds.slice() : [],
-            ...(isTask ? taskFields(data, args.status) : { isTask: false }),
-            isNote: !isTask || args.isNote === true,
-            createdAt: now, updatedAt: now, highlightAt: now,
-        };
-        if (isTask && args.order !== undefined) note.order = args.order;
-        legacyNotes.Set({ ...data, notes: [...data.notes, note] });
-        return note;
-    }
-
     function createNote(args = {}) {
-        if (mode !== "vault") {
-            const note = legacyCreateNote(args);
-            return {
-                note_id: note.id, id: note.id, title: note.title, body: note.body,
-                scope: note.project || "global", project: note.project, projectId: null,
-                folder_id: note.folderId || null, folderId: note.folderId || null,
-                sourceIds: note.sourceIds || [], is_task: note.isTask === true, isTask: note.isTask === true,
-                is_note: hasNote(note), isNote: hasNote(note), status: note.status || null, order: note.order || 0,
-                createdAt: note.createdAt, updated_at: note.updatedAt, updatedAt: note.updatedAt, record: note,
-            };
-        }
-        return (async () => {
+                return (async () => {
         const isTask = args.isTask === true;
         const wantsNote = args.isNote !== false && !(isTask && args.isNote !== true);
         const projectId = await projectIdFromPath(args.project);
@@ -662,10 +545,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function createTask(args = {}) {
-        if (mode !== "vault") {
-            return createNote({ ...args, isTask: true, isNote: args.isNote === true });
-        }
-        return (async () => {
+                return (async () => {
         return createNote({
             ...args, isTask: true, isNote: args.isNote === true,
             fields: args.fields || {},
@@ -704,23 +584,9 @@ function createNotesStorage(ctx, stores = {}) {
 
     function markRead(idsOrId, primaryId) {
         const ids = [...new Set((Array.isArray(idsOrId) ? idsOrId : [idsOrId]).filter(Boolean).map(String))];
-        if (!ids.length) return mode === "vault" ? Promise.resolve() : undefined;
+        if (!ids.length) return Promise.resolve();
         const now = Date.now();
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const primary = primaryId ? String(primaryId) : ids[0];
-            let changed = false;
-            const notes = (data.notes || []).map((note) => {
-                const hit = ids.find((id) => matchesNoteId(note, id));
-                if (!hit) return note;
-                changed = true;
-                const stamp = hit === primary || ids[0] === primary && hit === ids[0] ? now : Math.max(1, now - 1);
-                return { ...note, readAt: stamp };
-            });
-            if (changed) legacyNotes.Set({ ...data, notes });
-            return;
-        }
-        const primary = primaryId ? String(primaryId) : ids[0];
+                const primary = primaryId ? String(primaryId) : ids[0];
         const targets = [];
         for (const id of ids) {
             const record = vaultData.notes.find((note) => matchesNoteId(note, id));
@@ -741,20 +607,9 @@ function createNotesStorage(ctx, stores = {}) {
 
     function markHighlight(idsOrId) {
         const ids = [...new Set((Array.isArray(idsOrId) ? idsOrId : [idsOrId]).filter(Boolean).map(String))];
-        if (!ids.length) return mode === "vault" ? Promise.resolve() : undefined;
+        if (!ids.length) return Promise.resolve();
         const now = Date.now();
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            let changed = false;
-            const notes = (data.notes || []).map((note) => {
-                if (!ids.some((id) => matchesNoteId(note, id))) return note;
-                changed = true;
-                return { ...note, highlightAt: now };
-            });
-            if (changed) legacyNotes.Set({ ...data, notes });
-            return;
-        }
-        const recordIds = [];
+                const recordIds = [];
         for (const id of ids) {
             const record = vaultData.notes.find((note) => matchesNoteId(note, id));
             if (record && !recordIds.includes(record.id)) recordIds.push(record.id);
@@ -769,50 +624,8 @@ function createNotesStorage(ctx, stores = {}) {
         return Promise.resolve();
     }
 
-    function legacyUpdateNoteData(data, note, patch, options = {}) {
-        const now = Date.now();
-        const nextPatch = { ...patch };
-        if (options.title !== undefined) nextPatch.title = options.title;
-        if (options.body !== undefined) nextPatch.body = options.body;
-        if (options.project !== undefined) nextPatch.project = options.project;
-        if (options.folderId !== undefined) nextPatch.folderId = options.folderId;
-        if (options.sourceIds !== undefined) nextPatch.sourceIds = options.sourceIds;
-        if (options.isTask !== undefined && options.isTask !== !!note.isTask) {
-            Object.assign(nextPatch, options.isTask ? taskFields(data) : { isTask: false, status: null, order: null });
-            nextPatch.isNote = true;
-        }
-        if (options.isNote !== undefined && (nextPatch.isTask ?? note.isTask)) nextPatch.isNote = !!options.isNote;
-        if (!Object.keys(nextPatch).length) return { note, changed: false };
-        const next = { ...note, ...nextPatch, updatedAt: nextTimestamp(note) };
-        return { note: next, changed: true };
-    }
-
     function updateNote(id, patch = {}, options = {}) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const note = data.notes.find((item) => item.id === id);
-            if (!note) throw new Error("Unknown note: " + id);
-            const metaOnly = ["readAt", "highlightAt"].every((key) => patch[key] !== undefined || Object.keys(patch).length === 0);
-            if (Object.keys(patch).length && Object.keys(patch).every((key) => key === "readAt" || key === "highlightAt")) {
-                legacyNotes.Set({ ...data, notes: data.notes.map((item) => item.id === id ? { ...item, ...patch } : item) });
-                return data.notes.find((item) => item.id === id);
-            }
-            const merged = { ...patch };
-            if (merged.title !== undefined && typeof merged.title === "string") merged.title = merged.title.trim();
-            if (merged.title === "") {
-                // Rune UI allows empty title for a fresh note; keep it in legacy.
-                merged.title = "";
-            }
-            const { note: next, changed } = legacyUpdateNoteData(data, note, merged, {
-                title: merged.title, body: merged.body, project: merged.project,
-                folderId: merged.folderId, sourceIds: merged.sourceIds,
-                isTask: merged.isTask, isNote: merged.isNote,
-            });
-            if (!changed) return note;
-            legacyNotes.Set({ ...data, notes: data.notes.map((item) => item.id === id ? next : item) });
-            return next;
-        }
-        return (async () => {
+                return (async () => {
         let record = resolveVaultRecord(id);
         if (!record) throw new Error("Unknown note: " + id);
         const onlyMeta = Object.keys(patch).length > 0 && Object.keys(patch).every((key) => key === "readAt" || key === "highlightAt");
@@ -945,10 +758,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function renameNote(id, title, options = {}) {
-        if (mode !== "vault") {
-            return updateNote(id, { title });
-        }
-        return (async () => {
+                return (async () => {
         const record = resolveVaultRecord(id);
         if (!record) throw new Error("Unknown note: " + id);
         const noteId = vaultNoteId(record);
@@ -966,16 +776,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function appendNote(id, text, options = {}) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const note = data.notes.find((item) => item.id === id);
-            if (!note) throw new Error("Unknown note: " + id);
-            const body = note.body && !note.body.endsWith("\n") ? note.body + "\n" : note.body;
-            const next = { ...note, body: body + text, updatedAt: nextTimestamp(note) };
-            legacyNotes.Set({ ...data, notes: data.notes.map((item) => item.id === id ? next : item) });
-            return { note_id: note.id, updated_at: next.updatedAt, record: next };
-        }
-        return (async () => {
+                return (async () => {
         const record = resolveVaultRecord(id);
         if (!record) throw new Error("Unknown note: " + id);
         if (record.isTask && !record.isNote) {
@@ -989,39 +790,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function removeNote(id, options = {}) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const note = data.notes.find((item) => item.id === id);
-            if (!note) throw new Error("Unknown note: " + id);
-            if (options.taskOnly) {
-                if (note.isTask && hasNote(note)) {
-                    const next = { ...note, isTask: false, status: null, order: null, isNote: true, updatedAt: nextTimestamp(note) };
-                    legacyNotes.Set({ ...data, notes: data.notes.map((item) => item.id === id ? next : item) });
-                    return { note_id: id, removed: true, keptNote: true };
-                }
-                legacyNotes.Set({ ...data, notes: data.notes.filter((item) => item.id !== id) });
-                return { note_id: id, removed: true };
-            }
-            if (options.noteOnly && note.isTask && hasNote(note)) {
-                const next = { ...note, isNote: false };
-                legacyNotes.Set({ ...data, notes: data.notes.map((item) => item.id === id ? next : item) });
-                return { note_id: id, removed: true, keptTask: true };
-            }
-            legacyNotes.Set({ ...data, notes: data.notes.map((item) => item.id === id ? { ...item, deletedAt: Date.now() } : item) });
-            const globalTask = typeof globalThis !== "undefined" ? globalThis.task : undefined;
-            if (globalTask && typeof globalTask.spawn === "function") {
-                globalTask.spawn(async () => {
-                    await globalTask.wait(0.9);
-                    const now = legacyNotes.Get();
-                    legacyNotes.Set({ ...now, notes: now.notes.filter((item) => item.id !== id) });
-                });
-            } else {
-                const now = legacyNotes.Get();
-                legacyNotes.Set({ ...now, notes: now.notes.filter((item) => item.id !== id) });
-            }
-            return { note_id: id, removed: true };
-        }
-        return (async () => {
+                return (async () => {
         const record = resolveVaultRecord(id);
         if (!record) throw new Error("Unknown note: " + id);
         const taskOnly = options.taskOnly === true || (options.kind === "task");
@@ -1060,27 +829,13 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     async function restoreTrash(trashId) {
-        if (mode !== "vault") throw new Error("Trash restore is available in vault mode only.");
-        const result = await getClient().request("storage.restore", { vaultId: activeVaultId, trashId }, 30000);
+                const result = await getClient().request("storage.restore", { vaultId: activeVaultId, trashId }, 30000);
         await refreshFromSidecar();
         return result;
     }
 
     function saveTaskFields(taskId, patch = {}, options = {}) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const note = data.notes.find((item) => item.id === taskId);
-            if (!note) throw new Error("Unknown note: " + taskId);
-            const nextPatch = { ...patch };
-            const { note: next, changed } = legacyUpdateNoteData(data, note, {}, {});
-            if (!changed) {
-                const updated = { ...note, ...nextPatch, updatedAt: nextTimestamp(note) };
-                legacyNotes.Set({ ...data, notes: data.notes.map((item) => item.id === taskId ? updated : item) });
-                return updated;
-            }
-            return next;
-        }
-        return (async () => {
+                return (async () => {
         const record = resolveVaultRecord(taskId);
         if (!record) throw new Error("Unknown task: " + taskId);
         const id = vaultTaskId(record);
@@ -1103,17 +858,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function setTaskField(id, fieldKey, value, options = {}) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const note = data.notes.find((item) => item.id === id);
-            if (!note) throw new Error("Unknown note: " + id);
-            const field = fieldsOf(data).find((item) => item.key === fieldKey);
-            if (!field) throw new Error("Unknown field: " + fieldKey);
-            const next = { ...note, body: setNoteProp(note.body, field.key, field.label, value), updatedAt: nextTimestamp(note) };
-            legacyNotes.Set({ ...data, notes: data.notes.map((item) => item.id === id ? next : item) });
-            return { note_id: next.id, field_key: field.key, value, updated_at: next.updatedAt, record: next };
-        }
-        return (async () => {
+                return (async () => {
         const record = resolveVaultRecord(id);
         if (!record || !record.isTask) throw new Error("Not a task.");
         const taskId = vaultTaskId(record);
@@ -1126,33 +871,7 @@ function createNotesStorage(ctx, stores = {}) {
     // ---------- Board task operations ----------
 
     function saveTask(id, patch = {}, options = {}) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const note = data.notes.find((item) => item.id === id);
-            if (!note) throw new Error("Unknown task: " + id);
-            const nextPatch = { ...patch };
-            if (nextPatch.status !== undefined) {
-                const columns = columnsOf(data);
-                if (!columns.some((column) => column.id === nextPatch.status)) throw new Error("Unknown column: " + nextPatch.status);
-            }
-            if (nextPatch.fields !== undefined) {
-                // Legacy fields are stored in the Markdown header; callers usually use setTaskField.
-                const fields = fieldsOf(data);
-                let body = note.body;
-                const props = nextPatch.fields;
-                delete nextPatch.fields;
-                for (const [key, value] of Object.entries(props || {})) {
-                    const field = fields.find((item) => item.key === key);
-                    if (field) body = setNoteProp(body, field.key, field.label, value === null || value === undefined ? "" : String(value));
-                }
-                nextPatch.body = body;
-            }
-            if (nextPatch.title !== undefined) nextPatch.title = String(nextPatch.title).trim();
-            const updated = { ...note, ...nextPatch, updatedAt: nextTimestamp(note) };
-            legacyNotes.Set({ ...data, notes: data.notes.map((item) => item.id === id ? updated : item) });
-            return updated;
-        }
-        return (async () => {
+                return (async () => {
         const record = resolveVaultRecord(id);
         if (!record) throw new Error("Unknown task: " + id);
         if (!record.isTask) {
@@ -1165,16 +884,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function setTaskOnBoard(noteId) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const note = data.notes.find((item) => item.id === noteId);
-            if (!note) throw new Error("Unknown note: " + noteId);
-            if (note.isTask) return note;
-            const next = { ...note, ...taskFields(data), isNote: true, updatedAt: nextTimestamp(note) };
-            legacyNotes.Set({ ...data, notes: data.notes.map((item) => item.id === noteId ? next : item) });
-            return next;
-        }
-        return (async () => {
+                return (async () => {
         const record = resolveVaultRecord(noteId);
         if (!record) throw new Error("Unknown note: " + noteId);
         const existing = vaultData.notes.find((item) => item.isVault && item.isTask && item.noteId === record.id);
@@ -1197,51 +907,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function moveTask(id, columnId, options = {}) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const columns = columnsOf(data);
-            if (!columns.some((column) => column.id === columnId)) throw new Error("Unknown column: " + columnId);
-            const moving = data.notes.find((item) => item.id === id);
-            if (!moving) throw new Error("Unknown note: " + id);
-            if (!moving.isTask) throw new Error("Not a task. Set is_task first.");
-            if (options.anchorId !== undefined || options.after !== undefined) {
-                const grouped = new Map(columns.map((column) => [column.id, []]));
-                for (const item of data.notes) {
-                    if (!item.isTask || item.project !== moving.project || item.id === id) continue;
-                    (grouped.get(item.status) || grouped.get(columns[0].id)).push(item);
-                }
-                for (const list of grouped.values()) list.sort((a, b) => (a.order || 0) - (b.order || 0));
-                const target = grouped.get(columnId) || grouped.get(columns[0].id);
-                const anchor = options.anchorId ? target.findIndex((note) => note.id === options.anchorId) : -1;
-                const position = anchor < 0 ? target.length : anchor + (options.after ? 1 : 0);
-                target.splice(position, 0, moving);
-                const order = new Map();
-                for (const list of grouped.values()) list.forEach((note, index) => order.set(note.id, index + 1));
-                const nextNotes = data.notes.map((note) => {
-                    if (note.id === id) return { ...note, status: columnId, order: order.get(id), updatedAt: nextTimestamp(note) };
-                    if (order.has(note.id) && order.get(note.id) !== note.order) return { ...note, order: order.get(note.id) };
-                    return note;
-                });
-                legacyNotes.Set({ ...data, notes: nextNotes });
-                return { task_id: id, column_id: columnId, position, record: nextNotes.find((n) => n.id === id) };
-            }
-            const position = options.position;
-            if (position !== undefined && (!Number.isSafeInteger(position) || position < 0)) throw new Error("Invalid position.");
-            const target = data.notes
-                .filter((item) => item.isTask && item.project === moving.project && item.status === columnId && item.id !== id)
-                .sort((a, b) => (a.order || 0) - (b.order || 0));
-            const at = position === undefined ? target.length : Math.min(position, target.length);
-            target.splice(at, 0, moving);
-            const order = new Map(target.map((item, index) => [item.id, index + 1]));
-            const nextNotes = data.notes.map((item) => {
-                if (item.id === id) return { ...item, status: columnId, order: order.get(id), updatedAt: nextTimestamp(item) };
-                if (order.has(item.id) && order.get(item.id) !== item.order) return { ...item, order: order.get(item.id) };
-                return item;
-            });
-            legacyNotes.Set({ ...data, notes: nextNotes });
-            return { task_id: id, column_id: columnId, position: at, record: nextNotes.find((n) => n.id === id) };
-        }
-        return (async () => {
+                return (async () => {
         const record = resolveVaultRecord(id);
         if (!record || !record.isTask) throw new Error("Not a task. Set is_task first.");
         const columns = columnsOf(vaultData);
@@ -1282,18 +948,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function linkTask(taskId, noteId, options = {}) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const note = data.notes.find((item) => item.id === noteId);
-            if (!note) throw new Error("Unknown note: " + noteId);
-            if (!note.isTask) {
-                const next = { ...note, ...taskFields(data), isNote: true, updatedAt: nextTimestamp(note) };
-                legacyNotes.Set({ ...data, notes: data.notes.map((item) => item.id === noteId ? next : item) });
-                return { task_id: noteId, note_id: noteId, record: next };
-            }
-            return { task_id: taskId, note_id: noteId, existing: true, record: note };
-        }
-        return (async () => {
+                return (async () => {
         const record = resolveVaultRecord(taskId);
         if (!record || !record.isTask) throw new Error("Unknown task: " + taskId);
         const result = await getClient().request("task.link", {
@@ -1318,19 +973,7 @@ function createNotesStorage(ctx, stores = {}) {
     // ---------- Sources ----------
 
     function createSource(source = {}) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const folderId = legacyCheckedFolder(data, "source", source.folderId) ?? null;
-            const item = {
-                id: source.id || randomId(), title: String(source.title || "").trim() || source.value,
-                kind: source.kind === "url" || source.kind === "path" ? source.kind : (/^https?:\/\//i.test(source.value) ? "url" : "path"),
-                value: String(source.value || "").trim(), project: source.project === undefined ? null : source.project,
-                folderId, description: source.description || "", createdAt: source.createdAt || Date.now(),
-            };
-            legacyNotes.Set({ ...data, sources: [...(data.sources || []), item] });
-            return { source_id: item.id, id: item.id, title: item.title, description: item.description || "", kind: item.kind, value: item.value, scope: item.project || "global", project: item.project, folder_id: item.folderId, folderId: item.folderId, record: item };
-        }
-        return (async () => {
+                return (async () => {
         const projectId = source.project !== undefined ? await projectIdFromPath(source.project) : undefined;
         const folderId = source.folderId === "" ? null : (source.folderId || null);
         const result = await getClient().request("source.save", {
@@ -1347,30 +990,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function updateSource(id, patch = {}) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const source = (data.sources || []).find((item) => item.id === id);
-            if (!source) throw new Error("Unknown source: " + id);
-            const nextPatch = { ...patch };
-            if (nextPatch.folderId !== undefined) nextPatch.folderId = legacyCheckedFolder(data, "source", nextPatch.folderId);
-            if (nextPatch.title !== undefined) {
-                if (!String(nextPatch.title).trim()) throw new Error("Invalid title.");
-                nextPatch.title = String(nextPatch.title).trim();
-            }
-            if (nextPatch.value !== undefined) {
-                if (!String(nextPatch.value).trim()) throw new Error("Invalid value.");
-                nextPatch.value = String(nextPatch.value).trim();
-            }
-            if (nextPatch.kind !== undefined && nextPatch.kind !== "url" && nextPatch.kind !== "path") throw new Error("Invalid kind.");
-            const next = { ...source, ...nextPatch };
-            if (next.value !== source.value || next.kind !== source.kind) {
-                delete next.indexChunks;
-                delete next.indexedAt;
-            }
-            legacyNotes.Set({ ...data, sources: data.sources.map((item) => item.id === id ? next : item) });
-            return { source_id: next.id, id: next.id, title: next.title, description: next.description || "", kind: next.kind, value: next.value, scope: next.project || "global", project: next.project, folder_id: next.folderId || null, folderId: next.folderId || null, record: next };
-        }
-        return (async () => {
+                return (async () => {
         const payload = { vaultId: activeVaultId, source: { id } };
         if (patch.title !== undefined) payload.source.title = patch.title;
         if (patch.description !== undefined) payload.source.description = patch.description;
@@ -1405,20 +1025,7 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function removeSource(id) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const source = (data.sources || []).find((item) => item.id === id);
-            if (!source) throw new Error("Unknown source: " + id);
-            legacyNotes.Set({
-                ...data,
-                notes: data.notes.map((note) => (note.sourceIds || []).includes(id)
-                    ? { ...note, sourceIds: note.sourceIds.filter((sourceId) => sourceId !== id) }
-                    : note),
-                sources: data.sources.filter((item) => item.id !== id),
-            });
-            return { source_id: source.id, removed: true };
-        }
-        return (async () => {
+                return (async () => {
         const result = await getClient().request("source.remove", { vaultId: activeVaultId, id }, 30000);
         await refreshFromSidecar();
         return result;
@@ -1432,17 +1039,7 @@ function createNotesStorage(ctx, stores = {}) {
         kind = kind === "source" ? "source" : "note";
         title = String(title || "").trim();
         if (!title) throw new Error("Title is required.");
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const key = kind === "source" ? "sourceFolders" : "folders";
-            const list = Array.isArray(data[key]) ? data[key] : [];
-            const parent = String(parentId || "").trim() || null;
-            if (parent && !list.some((folder) => folder.id === parent)) throw new Error("Unknown parent folder: " + parent);
-            const folder = { id: randomId(), title, parentId: parent };
-            legacyNotes.Set({ ...data, [key]: [...list, folder] });
-            return { folder_id: folder.id, id: folder.id, title: folder.title, parent_id: folder.parentId, parentId: folder.parentId, kind };
-        }
-        return (async () => {
+                return (async () => {
         const result = await getClient().request("folder.save", { vaultId: activeVaultId, kind, title, parentId: parentId || null }, 30000);
         await refreshFromSidecar();
         return { ...result, id: result.folder_id, parentId: result.parent_id ?? result.parentId ?? null };
@@ -1452,34 +1049,7 @@ function createNotesStorage(ctx, stores = {}) {
 
     function updateFolder(kind, folderId, patch = {}) {
         kind = kind === "source" ? "source" : "note";
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const key = kind === "source" ? "sourceFolders" : "folders";
-            const list = Array.isArray(data[key]) ? data[key] : [];
-            const folder = list.find((item) => item.id === folderId);
-            if (!folder) throw new Error("Unknown folder: " + folderId);
-            const nextPatch = {};
-            if (patch.title !== undefined) {
-                if (typeof patch.title !== "string" || !patch.title.trim()) throw new Error("Invalid title.");
-                nextPatch.title = patch.title.trim();
-            }
-            if (patch.parentId !== undefined) {
-                const parent = String(patch.parentId || "").trim() || null;
-                if (parent && !list.some((item) => item.id === parent)) throw new Error("Unknown parent folder: " + parent);
-                let cursor = parent;
-                while (cursor) {
-                    if (cursor === folder.id) throw new Error("A folder cannot move inside itself.");
-                    const ancestor = list.find((item) => item.id === cursor);
-                    if (!ancestor) break;
-                    cursor = ancestor.parentId || null;
-                }
-                nextPatch.parentId = parent;
-            }
-            const next = { ...folder, ...nextPatch };
-            legacyNotes.Set({ ...data, [key]: list.map((item) => item.id === folderId ? next : item) });
-            return { folder_id: next.id, title: next.title, parent_id: next.parentId || null, kind };
-        }
-        return (async () => {
+                return (async () => {
         const payload = { vaultId: activeVaultId, kind, folderId };
         if (patch.title !== undefined) payload.title = patch.title;
         if (patch.parentId !== undefined) payload.parentId = patch.parentId || null;
@@ -1492,22 +1062,7 @@ function createNotesStorage(ctx, stores = {}) {
 
     function removeFolder(kind, folderId) {
         kind = kind === "source" ? "source" : "note";
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const key = kind === "source" ? "sourceFolders" : "folders";
-            const list = Array.isArray(data[key]) ? data[key] : [];
-            const folder = list.find((item) => item.id === folderId);
-            if (!folder) throw new Error("Unknown folder: " + folderId);
-            const parent = folder.parentId || null;
-            const itemKey = kind === "source" ? "sources" : "notes";
-            legacyNotes.Set({
-                ...data,
-                [key]: list.filter((item) => item.id !== folderId).map((item) => item.parentId === folderId ? { ...item, parentId: parent } : item),
-                [itemKey]: (data[itemKey] || []).map((item) => item.folderId === folderId ? { ...item, folderId: parent } : item),
-            });
-            return { folder_id: folderId, kind, removed: true, parent_id: parent };
-        }
-        return (async () => {
+                return (async () => {
         const result = await getClient().request("folder.remove", { vaultId: activeVaultId, kind, folderId }, 30000);
         await refreshFromSidecar();
         return result;
@@ -1518,12 +1073,6 @@ function createNotesStorage(ctx, stores = {}) {
     // ---------- Board settings / graph / projects ----------
 
     function setBoard(patch = {}) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const next = { ...data, ...patch };
-            legacyNotes.Set(next);
-            return next;
-        }
         return (async () => {
         const result = await getClient().request("board.save", { vaultId: activeVaultId, board: patch }, 30000);
         await refreshFromSidecar();
@@ -1533,14 +1082,11 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function saveCanvas(key, revision, items) {
-        if (mode === "vault") return setBoard({ canvas: { key, revision, items } }).then((result) => {
+        return setBoard({ canvas: { key, revision, items } }).then((result) => {
             if (result.board?.canvases?.[key]?.revision !== revision + 1) {
                 throw new Error("Холст не сохранён. Перезапустите Rune для обновления хранилища.");
             }
         });
-        const canvases = legacyNotes.Get().canvases || {};
-        if ((canvases[key]?.revision || 0) !== revision) throw new Error("Холст уже изменён. Повторите действие.");
-        return setBoard({ canvases: { ...canvases, [key]: { revision: revision + 1, items } } });
     }
 
     function setColumns(columns) {
@@ -1552,13 +1098,6 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function setHidden(key, hidden) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const current = Array.isArray(data.hidden) ? data.hidden : [];
-            const nextHidden = hidden ? [...new Set([...current, key])] : current.filter((item) => item !== key);
-            legacyNotes.Set({ ...data, hidden: nextHidden });
-            return nextHidden;
-        }
         return (async () => {
         const current = Array.isArray(vaultData.hidden) ? vaultData.hidden : [];
         const nextHidden = hidden ? [...new Set([...current, key])] : current.filter((item) => item !== key);
@@ -1569,11 +1108,6 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function setGraphGroups(groups) {
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            legacyNotes.Set({ ...data, graphGroups: groups });
-            return groups;
-        }
         return (async () => {
         const result = await getClient().request("graph.save", { vaultId: activeVaultId, groups }, 30000);
         await refreshFromSidecar();
@@ -1585,12 +1119,6 @@ function createNotesStorage(ctx, stores = {}) {
     function addProject(directory) {
         const norm = normProject(directory);
         if (!norm) return null;
-        if (mode !== "vault") {
-            const data = legacyNotes.Get();
-            const stored = Array.isArray(data.projects) ? data.projects : [];
-            if (!stored.includes(norm)) legacyNotes.Set({ ...data, projects: [...stored, norm] });
-            return norm;
-        }
         return (async () => {
         await ensureProject(norm);
         await refreshFromSidecar();
@@ -1599,20 +1127,10 @@ function createNotesStorage(ctx, stores = {}) {
         })();
     }
 
-    function cleanupProjects() {
-        if (mode === "vault") return;
-        const data = legacyNotes.Get();
-        const list = Array.isArray(data.projects) ? data.projects : [];
-        const cleaned = [...new Set(list
-            .filter((item) => typeof item === "string" && item.trim())
-            .map((item) => normProject(item))
-            .filter((item) => item && item !== "null" && item !== "undefined"))];
-        if (cleaned.length !== list.length) legacyNotes.Set({ ...data, projects: cleaned });
-    }
+    function cleanupProjects() {}
 
     async function rescan() {
-        if (mode !== "vault") return null;
-        const result = await getClient().request("storage.changes", { vaultId: activeVaultId, rescan: true, since: lastRevision }, 60000);
+                const result = await getClient().request("storage.changes", { vaultId: activeVaultId, rescan: true, since: lastRevision }, 60000);
         if (result.reset) applySnapshot(result.snapshot, result.meta || result.snapshot?.meta);
         else applyDelta(result.changes);
         lastRevision = result.revision ?? lastRevision;
@@ -1630,18 +1148,18 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     async function saveDraft(draft = {}) {
-        if (mode !== "vault" || !activeVaultId) return null;
+        if (!activeVaultId) return null;
         return getClient().request("draft.save", { vaultId: activeVaultId, ...draft }, 10000);
     }
 
     async function listDrafts() {
-        if (mode !== "vault" || !activeVaultId) return [];
+        if (!activeVaultId) return [];
         const result = await getClient().request("draft.list", { vaultId: activeVaultId }, 10000);
         return result && Array.isArray(result.drafts) ? result.drafts : [];
     }
 
     async function clearDraft(noteId) {
-        if (mode !== "vault" || !activeVaultId) return null;
+        if (!activeVaultId) return null;
         return getClient().request("draft.clear", { vaultId: activeVaultId, noteId }, 10000);
     }
 
@@ -1650,18 +1168,14 @@ function createNotesStorage(ctx, stores = {}) {
     }
 
     function purgeNote(id) {
-        if (mode === "vault") return removeNote(id, { kind: "note" });
-        const data = legacyNotes.Get();
-        const next = (data.notes || []).filter((item) => item.id !== id);
-        legacyNotes.Set({ ...data, notes: next });
-        return { note_id: id, removed: true };
+        return removeNote(id, { kind: "note" });
     }
 
     return {
         notes: notesFacade,
         settingsStore,
         get: () => notesFacade.Get(),
-        isVault: () => mode === "vault",
+        isVault: () => true,
         mode: () => mode,
         settings: () => settings,
         status: statusInfo,
@@ -1676,12 +1190,7 @@ function createNotesStorage(ctx, stores = {}) {
         listDrafts,
         clearDraft,
         applyStorage,
-        switchToLegacy,
         bindProjects,
-        migrationExport,
-        migrationPreview,
-        migrationRun,
-        migrationRollback,
         ensureProject,
         rescan,
         randomId,
