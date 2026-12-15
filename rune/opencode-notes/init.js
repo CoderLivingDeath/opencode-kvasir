@@ -549,6 +549,14 @@ module.exports = plugin.defineWindow((ctx) => {
                 paths.push(item.project);
             }
         }
+        const stored = Array.isArray(notes.Get().projects) ? notes.Get().projects : [];
+        for (const item of stored) {
+            const directory = normProject(item);
+            if (directory && !seen.has(directory)) {
+                seen.add(directory);
+                paths.push(directory);
+            }
+        }
         const names = {};
         for (const path of paths) names[projectTitle(path)] = (names[projectTitle(path)] || 0) + 1;
         return [
@@ -697,6 +705,23 @@ module.exports = plugin.defineWindow((ctx) => {
         if (noteId && !inScope(currentNote(), scope)) selectNote(undefined);
         if (sourceId && !inScope(currentSource(), scope)) selectSource(undefined);
         changed.Fire();
+    }
+
+    async function addProject() {
+        const answer = await Dialog.PromptAsync({
+            title: "Add project",
+            placeholder: "C:\\path\\to\\project",
+        });
+        if (answer === undefined) return;
+        const cleaned = String(answer).trim().replace(/^["']+|["']+$/g, "");
+        const directory = normProject(cleaned);
+        if (!directory) return;
+        const data = notes.Get();
+        const stored = Array.isArray(data.projects) ? data.projects : [];
+        if (!stored.includes(directory)) {
+            notes.Set({ ...data, projects: [...stored, directory] });
+        }
+        setScope(directory);
     }
 
     function setPreview(value) {
@@ -4200,6 +4225,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     key: "notes-scope", label: "Scope", maxW: 180, value: activeScope() || "global",
                     options: scopes(), onChange: (event) => setScope(event.value),
                 }),
+                button("+", () => addProject(), { key: "add-project", label: "Add project", help: "Add project folder", variant: "ghost" }),
                 button("⋯", (event) => boardMenu(event, "board-menu"), {
                     key: "board-menu", label: "Create", help: "New item", menuTrigger: true, variant: "ghost",
                 }),

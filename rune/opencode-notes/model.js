@@ -97,7 +97,7 @@ function setNoteProp(body, key, label, value) {
 }
 
 function initialNotes() {
-    return { notes: [], sources: [], columns: defaultColumns(), fields: defaultFields(), folders: [], sourceFolders: [], graphGroups: [] };
+    return { notes: [], sources: [], columns: defaultColumns(), fields: defaultFields(), folders: [], sourceFolders: [], graphGroups: [], projects: [] };
 }
 
 function notesStores(ctx) {
