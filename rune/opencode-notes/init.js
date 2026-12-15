@@ -5389,8 +5389,8 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     const agentSetting = {
-        id: "agent-tools", title: "Enable Notes agent tools",
-        description: "Let agents list, read and change notes and sources.",
+        id: "agent-tools", title: "Enable Kvasir agent tools",
+        description: "Let agents read and edit notes, tasks, sources, the graph and the canvas.",
     };
     ctx.AddLinkHandler({
         id: "note",
@@ -5424,7 +5424,7 @@ module.exports = plugin.defineWindow((ctx) => {
         render: (view) => view.Memo("kvasir-shortcut", 0, () => ui.row({}, [
             ui.frame({
                 key: "notes-shortcut", w: 28, h: 28, radius: 6, role: "button", focusable: true,
-                label: "Kvasir", help: "Kvasir — заметки, задачи и холст", cursor: "pointer", align: "center", justify: "center",
+                label: "Kvasir", help: "Kvasir — notes, tasks and canvas", cursor: "pointer", align: "center", justify: "center",
                 hover: "surface-hover", keys: ["Enter", "Space"],
                 onPress: () => Layout.TogglePanel("main"), onKey: () => Layout.TogglePanel("main"),
             }, [ui.icon("kvasir-line", { size: 17, color: "text-base" })]),
@@ -5581,14 +5581,14 @@ module.exports = plugin.defineWindow((ctx) => {
             });
             if (!result.ok) throw new Error(result.error || result.stderr || path);
         } catch (error) {
-            notify("error", "Не удалось открыть: " + storageErrorText(error));
+            notify("error", "Could not open: " + storageErrorText(error));
         }
     }
 
     function reportCheck(check) {
         const issue = check?.errors?.[0] || check?.warnings?.[0];
         const kind = !check?.ok ? "error" : issue ? "warning" : "success";
-        notify(kind, issue?.message || issue?.code || (check?.ok ? "Хранилище проверено" : "Ошибка проверки хранилища"));
+        notify(kind, issue?.message || issue?.code || (check?.ok ? "Storage checked" : "Storage check failed"));
     }
 
     async function checkStorageDraft() {
@@ -5612,7 +5612,7 @@ module.exports = plugin.defineWindow((ctx) => {
     async function applyStorageDraft() {
         const candidate = draftCandidate();
         if (!candidate.vaultPath && storageDefaults) candidate.vaultPath = storageDefaults.vaultPath || "";
-        if (!candidate.vaultPath) { storageCheckError = "Укажите папку заметок (Vault)."; notify("warning", storageCheckError); storageTick.Fire(); return; }
+        if (!candidate.vaultPath) { storageCheckError = "Choose a notes folder (Vault)."; notify("warning", storageCheckError); storageTick.Fire(); return; }
         storageApplying = true;
         storageActionMessage = "";
         storageCheckError = "";
@@ -5632,7 +5632,7 @@ module.exports = plugin.defineWindow((ctx) => {
             storageDraft = null;
             storageDraftTouched = false;
             storageCheckResult = null;
-            storageActionMessage = "Хранилище применено.";
+            storageActionMessage = "Storage applied.";
             notify("success", storageActionMessage);
             changed.Fire();
         } catch (error) {
@@ -5661,7 +5661,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     async function previewMigrationDraft() {
         const candidate = draftCandidate();
-        if (!candidate.vaultPath) { migrationError = "Сначала укажите папку заметок (Vault)."; notify("warning", migrationError); storageTick.Fire(); return; }
+        if (!candidate.vaultPath) { migrationError = "Choose a notes folder (Vault) first."; notify("warning", migrationError); storageTick.Fire(); return; }
         migrationBusy = true;
         migrationError = "";
         storageTick.Fire();
@@ -5672,7 +5672,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const exported = await storage.migrationExport(exportData, { target });
             const preview = await storage.migrationPreview(exportData, target, { expectedChecksum: exported.checksum });
             migrationPreviewState = { preview, exported };
-            notify(preview.warnings?.length || preview.conflicts?.length ? "warning" : "success", "Предпросмотр миграции готов");
+            notify(preview.warnings?.length || preview.conflicts?.length ? "warning" : "success", "Migration preview is ready");
         } catch (error) {
             migrationError = storageErrorText(error);
             notify("error", migrationError);
@@ -5708,7 +5708,7 @@ module.exports = plugin.defineWindow((ctx) => {
             storageDraft = null;
             storageDraftTouched = false;
             storageCheckResult = null;
-            storageActionMessage = "Миграция завершена и проверена.";
+            storageActionMessage = "Migration finished and verified.";
             notify("success", storageActionMessage);
             changed.Fire();
         } catch (error) {
@@ -5723,20 +5723,20 @@ module.exports = plugin.defineWindow((ctx) => {
     async function clearLegacyNotesStore() {
         if (!storage.isVault()) {
             await Dialog.ConfirmAsync({
-                title: "Очистка Rune Store", body: "Сначала подключите файловый Vault (режим vault). В режиме legacy очистка удалила бы текущие заметки.",
+                title: "Clear Rune Store", body: "Connect a file Vault (vault mode) first. In legacy mode, clearing would delete your current notes.",
                 confirmLabel: "OK",
             });
             return;
         }
         const confirmed = await Dialog.ConfirmAsync({
-            title: "Очистить старые данные Notes в SQLite?",
-            body: "Будут очищены только данные store «notes» (старые заметки, источники, доска, папки). Настройки Notes, storage-settings, привязки проектов и файлы Vault останутся без изменений. Отменить нельзя.",
-            destructive: true, confirmLabel: "Очистить",
+            title: "Clear legacy Kvasir data in SQLite?",
+            body: "Only the «notes» store is cleared (old notes, sources, board and folders). Kvasir settings, storage settings, project bindings and Vault files stay unchanged. This cannot be undone.",
+            destructive: true, confirmLabel: "Clear",
         });
         if (!confirmed) return;
         try {
             legacyStore.Set(initialNotes());
-            storageActionMessage = "Старые данные store «notes» в Rune Store очищены.";
+            storageActionMessage = "Legacy «notes» data was cleared from the Rune Store.";
             notify("success", storageActionMessage);
             storageTick.Fire();
             changed.Fire();
@@ -5745,9 +5745,9 @@ module.exports = plugin.defineWindow((ctx) => {
 
     async function rollbackMigrationDraft() {
         const confirmed = await Dialog.ConfirmAsync({
-            title: "Откатить к прежнему Store?",
-            body: "Новые файлы будут сохранены отдельным снимком. Изменения из файлового режима не попадут в старый Store автоматически.",
-            confirmLabel: "Откатить",
+            title: "Roll back to the previous Store?",
+            body: "New files are kept in a separate snapshot. Changes made in file mode do not automatically return to the old Store.",
+            confirmLabel: "Roll back",
         });
         if (!confirmed) return;
         migrationBusy = true;
@@ -5767,12 +5767,12 @@ module.exports = plugin.defineWindow((ctx) => {
             storageCheckResult = null;
             migrationPreviewState = null;
             migrationResult = null;
-            storageActionMessage = "Включён прежний Rune Store. Новые файлы сохранены снимком.";
+            storageActionMessage = "The previous Rune Store is active. New files were kept in a snapshot.";
             notify("success", storageActionMessage);
             changed.Fire();
             await Dialog.ConfirmAsync({
-                title: "Откат выполнен",
-                body: "Прежняя конфигурация восстановлена. Новые файлы не удалены; изменения из файлового режима не попали в старый Store автоматически.",
+                title: "Rollback complete",
+                body: "The previous configuration is restored. New files were not deleted; changes made in file mode did not automatically return to the old Store.",
                 confirmLabel: "OK",
             });
         } catch (error) {
@@ -5785,21 +5785,21 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function storageStateLabel(info, check) {
-        if (storageChecking || storageApplying) return "проверка…";
-        if (storageCheckError) return "ошибка: " + storageCheckError;
+        if (storageChecking || storageApplying) return "checking…";
+        if (storageCheckError) return "error: " + storageCheckError;
         const state = check ? check.state : (info.status || "legacy");
         return ({
-            legacy: "legacy (текущий Rune Store)",
-            ready: "готово к созданию",
-            detected: "найден существующий Vault",
-            connected: "подключено",
-            "read-only": "только чтение",
-            conflict: "конфликт",
-            unavailable: "недоступно",
-            indexing: "индексация",
-            error: "ошибка",
-            connecting: "подключение…",
-            disconnected: "не подключено",
+            legacy: "legacy (current Rune Store)",
+            ready: "ready to create",
+            detected: "existing Vault found",
+            connected: "connected",
+            "read-only": "read-only",
+            conflict: "conflict",
+            unavailable: "unavailable",
+            indexing: "indexing",
+            error: "error",
+            connecting: "connecting…",
+            disconnected: "not connected",
         })[state] || state || "—";
     }
 
@@ -5828,26 +5828,26 @@ module.exports = plugin.defineWindow((ctx) => {
                 checked: toolsEnabled.Get(), label: agentSetting.title,
                 onChange: (event) => toolsEnabled.Set(!!event.checked),
             })),
-            ui.settingsRow({ id: "storage-state", title: "Notes → Хранилище", description: "Файловый режим Obsidian Vault и локальный индекс." }, ui.col({ gap: 2 }, [
-                ui.text("Состояние: " + storageStateLabel(info, check), { size: 12, weight: "medium" }),
-                info.error ? ui.text("Ошибка: " + info.error, { size: 11, color: "status-danger", wrap: true }) : null,
+            ui.settingsRow({ id: "storage-state", title: "Kvasir → Storage", description: "Obsidian Vault file mode and the local index." }, ui.col({ gap: 2 }, [
+                ui.text("Status: " + storageStateLabel(info, check), { size: 12, weight: "medium" }),
+                info.error ? ui.text("Error: " + info.error, { size: 11, color: "status-danger", wrap: true }) : null,
                 storageActionMessage ? ui.text(storageActionMessage, { size: 11, color: "status-success", wrap: true }) : null,
             ])),
-            rowFor("storage-vault", "Папка заметок (Vault)", "Markdown-файлы и вложения; открывается в Obsidian.", storageVaultEditor, defaults.vaultPath || "C:\\Users\\...\\Documents\\Rune Notes", [
-                button("Выбрать папку…", () => pickStorageFolder("Папка заметок (Vault)", (path) => { draft.vaultPath = path; }), { variant: "ghost" }),
-                button("Открыть", () => openStorageFolder(draft.vaultPath), { variant: "ghost" }),
-                button("По умолчанию", () => {
+            rowFor("storage-vault", "Notes folder (Vault)", "Markdown files and attachments; opens in Obsidian.", storageVaultEditor, defaults.vaultPath || "C:\\Users\\...\\Documents\\Rune Notes", [
+                button("Choose folder…", () => pickStorageFolder("Notes folder (Vault)", (path) => { draft.vaultPath = path; }), { variant: "ghost" }),
+                button("Open", () => openStorageFolder(draft.vaultPath), { variant: "ghost" }),
+                button("Default", () => {
                     storageDraftTouched = true;
                     storageDraft.vaultPath = defaults.vaultPath || "";
                     storageCheckResult = null; syncStorageEditors(); storageTick.Fire();
                 }, { variant: "ghost" }),
-                weak("Итог: " + (vaultEffective || "—")),
+                weak("Effective: " + (vaultEffective || "—")),
             ]),
-            ui.settingsRow({ id: "storage-tasks", title: "Папка задач и данных доски", description: "Отдельные JSON-карточки и board.json." },
+            ui.settingsRow({ id: "storage-tasks", title: "Tasks and board data folder", description: "Separate JSON task cards and board.json." },
                 ui.col({ gap: 4, w: "full" }, [
                     ui.select({
                         label: "Tasks storage mode", value: draft.tasksMode,
-                        options: [{ value: "inside", label: "Внутри Vault (.rune)" }, { value: "separate", label: "Отдельная папка" }],
+                        options: [{ value: "inside", label: "Inside Vault (.rune)" }, { value: "separate", label: "Separate folder" }],
                         onChange: (event) => {
                             draft.tasksMode = event.value;
                             if (draft.tasksMode === "inside") draft.tasksPath = "";
@@ -5859,20 +5859,20 @@ module.exports = plugin.defineWindow((ctx) => {
                     }),
                     ui.field({ key: "storage-tasks-field", editor: storageTasksEditor, label: "Tasks folder", placeholder: draft.tasksMode === "inside" ? (vaultEffective || "<Vault>") + "\\.rune" : "E:\\Work\\RuneTasks", variant: "bare", grow: 1, minW: 0 }),
                     ui.row({ gap: 4, wrap: true, w: "full" }, [
-                        button("Выбрать папку…", () => pickStorageFolder("Папка задач и данных доски", (path) => { draft.tasksMode = "separate"; draft.tasksPath = path; }), { variant: "ghost" }),
-                        button("Открыть", () => openStorageFolder(draft.tasksMode === "inside" ? ((vaultEffective || "") + "\\.rune") : draft.tasksPath), { variant: "ghost" }),
-                        button("По умолчанию", () => {
+                        button("Choose folder…", () => pickStorageFolder("Tasks and board data folder", (path) => { draft.tasksMode = "separate"; draft.tasksPath = path; }), { variant: "ghost" }),
+                        button("Open", () => openStorageFolder(draft.tasksMode === "inside" ? ((vaultEffective || "") + "\\.rune") : draft.tasksPath), { variant: "ghost" }),
+                        button("Default", () => {
                             draft.tasksMode = "inside"; draft.tasksPath = "";
                             storageDraftTouched = true; storageCheckResult = null; syncStorageEditors(); storageTick.Fire();
                         }, { variant: "ghost" }),
-                        weak("Итог: " + (tasksEffective || "—")),
+                        weak("Effective: " + (tasksEffective || "—")),
                     ]),
                 ])),
-            ui.settingsRow({ id: "storage-index", title: "Папка поисковой БД", description: "Локальный индекс LanceDB; восстанавливается из файлов." },
+            ui.settingsRow({ id: "storage-index", title: "Search database folder", description: "Local LanceDB index; rebuilt from files." },
                 ui.col({ gap: 4, w: "full" }, [
                     ui.select({
                         label: "Index storage mode", value: draft.indexMode,
-                        options: [{ value: "default", label: "По умолчанию" }, { value: "custom", label: "Свой путь" }],
+                        options: [{ value: "default", label: "Default" }, { value: "custom", label: "Custom path" }],
                         onChange: (event) => {
                             draft.indexMode = event.value;
                             if (draft.indexMode === "default") draft.indexPath = "";
@@ -5884,29 +5884,29 @@ module.exports = plugin.defineWindow((ctx) => {
                     }),
                     ui.field({ key: "storage-index-field", editor: storageIndexEditor, label: "Index folder", placeholder: draft.indexMode === "default" ? defaults.indexPath : "F:\\Indexes\\Notes", variant: "bare", grow: 1, minW: 0 }),
                     ui.row({ gap: 4, wrap: true, w: "full" }, [
-                        button("Выбрать папку…", () => pickStorageFolder("Папка поисковой БД", (path) => { draft.indexMode = "custom"; draft.indexPath = path; }), { variant: "ghost" }),
-                        button("Открыть", () => openStorageFolder(draft.indexMode === "default" ? defaults.indexPath : draft.indexPath), { variant: "ghost" }),
-                        button("По умолчанию", () => {
+                        button("Choose folder…", () => pickStorageFolder("Search database folder", (path) => { draft.indexMode = "custom"; draft.indexPath = path; }), { variant: "ghost" }),
+                        button("Open", () => openStorageFolder(draft.indexMode === "default" ? defaults.indexPath : draft.indexPath), { variant: "ghost" }),
+                        button("Default", () => {
                             draft.indexMode = "default"; draft.indexPath = "";
                             storageDraftTouched = true; storageCheckResult = null; syncStorageEditors(); storageTick.Fire();
                         }, { variant: "ghost" }),
-                        weak("Итог: " + (indexEffective || "—")),
+                        weak("Effective: " + (indexEffective || "—")),
                     ]),
                 ])),
-            ui.settingsRow({ id: "storage-actions", title: "Проверить → Применить", description: "Выбор папки сам по себе ничего не переносит." }, ui.col({ gap: 4, w: "full" }, [
+            ui.settingsRow({ id: "storage-actions", title: "Check → Apply", description: "Choosing a folder alone moves nothing." }, ui.col({ gap: 4, w: "full" }, [
                 ui.row({ gap: 4, wrap: true, w: "full" }, [
-                    button("Проверить", () => checkStorageDraft(), { variant: "neutral" }),
-                    button(storageApplying ? "Применение…" : (check && check.state === "detected" ? "Применить (подключить)" : "Применить"), () => applyStorageDraft(), { variant: "primary" }),
-                    button("Отмена", cancelStorageDraft, { variant: "ghost" }),
-                    button("Обновить с диска", () => {
+                    button("Check", () => checkStorageDraft(), { variant: "neutral" }),
+                    button(storageApplying ? "Applying…" : (check && check.state === "detected" ? "Apply (connect)" : "Apply"), () => applyStorageDraft(), { variant: "primary" }),
+                    button("Cancel", cancelStorageDraft, { variant: "ghost" }),
+                    button("Rescan", () => {
                         const result = storage.rescan();
                         if (isThenable(result)) result.then(() => storageTick.Fire()).catch(showStorageError);
                     }, { variant: "ghost" }),
                 ]),
                 ...(details ? [ui.col({ gap: 1 }, [
-                    weak("Найдено: заметок " + (check.detected?.notes ?? details.vault?.markdownCount ?? 0) + ", задач " + (check.detected?.tasks ?? details.tasks?.taskCount ?? 0) + ", вложений " + (check.detected?.attachments ?? details.vault?.attachmentsCount ?? 0) + (check.detected?.indexSizeBytes ? ", индекс " + formatBytes(check.detected.indexSizeBytes) : "")),
-                    weak("Запись: Vault " + (details.vault?.writable ? "да" : "нет") + " · задачи " + (details.tasks?.writable ? "да" : "нет") + " · индекс " + (details.index?.writable ? "да" : "нет")),
-                    ...(check.actions || []).map((action) => weak("Вариант: " + ({ connect: "подключить существующее", create: "создать новое", migrate: "перенести текущие данные" }[action] || action))),
+                    weak("Found: " + (check.detected?.notes ?? details.vault?.markdownCount ?? 0) + " notes, " + (check.detected?.tasks ?? details.tasks?.taskCount ?? 0) + " tasks, " + (check.detected?.attachments ?? details.vault?.attachmentsCount ?? 0) + " attachments" + (check.detected?.indexSizeBytes ? ", index " + formatBytes(check.detected.indexSizeBytes) : "")),
+                    weak("Writable: Vault " + (details.vault?.writable ? "yes" : "no") + " · tasks " + (details.tasks?.writable ? "yes" : "no") + " · index " + (details.index?.writable ? "yes" : "no")),
+                    ...(check.actions || []).map((action) => weak("Option: " + ({ connect: "connect existing", create: "create new", migrate: "migrate current data" }[action] || action))),
                 ])] : []),
                 ...(errors.length ? [ui.col({ gap: 1 }, errors.map((item, index) => ui.text("✕ " + (item.message || item.code), { key: "storage-error-" + index, size: 11, color: "status-danger", wrap: true })))] : []),
                 ...(warnings.length ? [ui.col({ gap: 1 }, warnings.map((item, index) => ui.text("! " + (item.message || item.code), { key: "storage-warning-" + index, size: 11, color: "status-warning", wrap: true })))] : []),
@@ -5914,37 +5914,37 @@ module.exports = plugin.defineWindow((ctx) => {
             ...(((notes.Get().projectList || [])).map((project) => ui.settingsRow(
                 {
                     id: "storage-project-" + project.id,
-                    title: "Проект: " + (project.name || project.id),
-                    description: "Корень в Vault: " + (project.root || "—") + (project.path ? " · локальная папка: " + project.path : " · папка на этой машине не выбрана"),
+                    title: "Project: " + (project.name || project.id),
+                    description: "Vault root: " + (project.root || "—") + (project.path ? " · local folder: " + project.path : " · no folder selected on this machine"),
                 },
                 ui.row({ gap: 4, wrap: true, align: "center" }, [
-                    button("Выбрать папку проекта…", () => pickStorageFolder("Папка проекта " + (project.name || ""), (picked) => {
+                    button("Choose project folder…", () => pickStorageFolder("Project folder " + (project.name || ""), (picked) => {
                         const result = storage.bindProjects({ [project.id]: picked });
                         if (isThenable(result)) result.then(() => { changed.Fire(); storageTick.Fire(); }).catch(showStorageError);
                         else { changed.Fire(); storageTick.Fire(); }
                     }), { variant: "ghost" }),
-                    button("Открыть", () => openStorageFolder(project.path), { variant: "ghost" }),
+                    button("Open", () => openStorageFolder(project.path), { variant: "ghost" }),
                 ])
             ))),
-            ui.settingsRow({ id: "storage-legacy-cleanup", title: "Старые данные Rune Store (SQLite)", description: "Очищает только store notes после перехода на Vault; настройки хранилища и файлы Vault не затрагиваются." },
+            ui.settingsRow({ id: "storage-legacy-cleanup", title: "Legacy Rune Store data (SQLite)", description: "Clears only the notes store after moving to Vault; storage settings and Vault files are untouched." },
                 ui.row({ gap: 4, wrap: true, align: "center" }, [
-                    button("Очистить старые notes…", () => clearLegacyNotesStore(), { variant: "ghost" }),
+                    button("Clear legacy notes…", () => clearLegacyNotesStore(), { variant: "ghost" }),
                 ])),
-            ui.settingsRow({ id: "storage-migration", title: "Миграция из текущего Rune Store", description: "Предпросмотр без записи в целевые папки; экспорт сохраняется вне папок." }, ui.col({ gap: 4, w: "full" }, [
+            ui.settingsRow({ id: "storage-migration", title: "Migrate from the current Rune Store", description: "Preview without writing to target folders; the export is kept outside them." }, ui.col({ gap: 4, w: "full" }, [
                 ui.row({ gap: 4, wrap: true, w: "full" }, [
-                    button(migrationBusy ? "…" : "Предпросмотр миграции", () => previewMigrationDraft(), { variant: "neutral" }),
-                    button("Запустить миграцию", () => runMigrationDraft(), { variant: "primary", enabled: !!(migrationPreviewState && migrationPreviewState.preview && migrationPreviewState.preview.ok) && !migrationBusy }),
-                    button("Откат", () => rollbackMigrationDraft(), { variant: "ghost", enabled: !migrationBusy }),
+                    button(migrationBusy ? "…" : "Preview migration", () => previewMigrationDraft(), { variant: "neutral" }),
+                    button("Run migration", () => runMigrationDraft(), { variant: "primary", enabled: !!(migrationPreviewState && migrationPreviewState.preview && migrationPreviewState.preview.ok) && !migrationBusy }),
+                    button("Roll back", () => rollbackMigrationDraft(), { variant: "ghost", enabled: !migrationBusy }),
                 ]),
                 migrationError ? ui.text("✕ " + migrationError, { size: 11, color: "status-danger", wrap: true }) : null,
-                ...(migrationPreviewState && migrationPreviewState.exported ? [weak("Резервная копия экспорта: " + migrationPreviewState.exported.path + " · SHA-256 " + String(migrationPreviewState.exported.checksum).slice(0, 16) + "…")] : []),
+                ...(migrationPreviewState && migrationPreviewState.exported ? [weak("Export backup: " + migrationPreviewState.exported.path + " · SHA-256 " + String(migrationPreviewState.exported.checksum).slice(0, 16) + "…")] : []),
                 ...(preview ? [ui.col({ gap: 1 }, [
-                    weak("Будет обработано: заметок " + preview.counts.notes + ", задач " + preview.counts.tasks + ", пар " + preview.counts.pairs + ", источников " + preview.counts.sources + ", папок " + preview.counts.folders + ", полей " + preview.counts.fields + ", колонок " + preview.counts.columns + ", удалённых пропущено " + preview.counts.deleted + "."),
-                    preview.conflicts.length ? ui.text("Конфликтов: " + preview.conflicts.length + " (будут выбраны новые имена: " + preview.conflicts.slice(0, 3).map((item) => item.resolvedPath || item.message).join("; ") + ")", { size: 11, color: "status-warning", wrap: true }) : weak("Конфликтов и перезаписи нет."),
+                    weak("Will process: " + preview.counts.notes + " notes, " + preview.counts.tasks + " tasks, " + preview.counts.pairs + " pairs, " + preview.counts.sources + " sources, " + preview.counts.folders + " folders, " + preview.counts.fields + " fields, " + preview.counts.columns + " columns, " + preview.counts.deleted + " deleted skipped."),
+                    preview.conflicts.length ? ui.text("Conflicts: " + preview.conflicts.length + " (new names will be used: " + preview.conflicts.slice(0, 3).map((item) => item.resolvedPath || item.message).join("; ") + ")", { size: 11, color: "status-warning", wrap: true }) : weak("No conflicts or overwrites."),
                     ...(preview.errors || []).map((item, index) => ui.text("✕ " + (item.message || item.code), { key: "migration-error-" + index, size: 11, color: "status-danger", wrap: true })),
                     ...(preview.warnings || []).slice(0, 6).map((item, index) => ui.text("! " + (typeof item === "string" ? item : (item.message || item.code || JSON.stringify(item))), { key: "migration-warning-" + index, size: 11, color: "status-warning", wrap: true })),
                 ])] : []),
-                ...(migrationResult ? [weak("Миграция: " + (migrationResult.verification ? "проверено, записей " + migrationResult.verification.records + ", .md " + migrationResult.verification.mdCount + ", карточек " + migrationResult.verification.cardCount + ", пар " + migrationResult.verification.pairCount : "готово") + (migrationResult.already ? " (повторный запуск, дублей нет)" : ""))] : []),
+                ...(migrationResult ? [weak("Migration: " + (migrationResult.verification ? "verified, " + migrationResult.verification.records + " records, " + migrationResult.verification.mdCount + " .md files, " + migrationResult.verification.cardCount + " cards, " + migrationResult.verification.pairCount + " pairs" : "done") + (migrationResult.already ? " (repeated run, no duplicates)" : ""))] : []),
             ])),
         ];
         return ui.settingsList({}, rows.filter(Boolean));
