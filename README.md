@@ -8,13 +8,21 @@
 
 ## Установка
 
-Windows PowerShell:
+Через npm:
+
+```powershell
+npx opencode-kvasir
+```
+
+Пакет ставит плагин, копирует сайдкар и делает резервную копию старой версии. Нужен Node.js 18+.
+
+Или одной командой PowerShell:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/CoderLivingDeath/opencode-kvasir/master/install.ps1 | iex"
 ```
 
-Скрипт ставит последний релиз, делает резервную копию плагина и, если найден Bun, готовит сайдкар. Потом перезапусти Rune и включи **Kvasir** в Settings → Extensions → Plugins.
+Перезапусти Rune и включи **Kvasir** в Settings → Extensions → Plugins.
 
 Вручную: скопируй содержимое `rune/opencode-notes/` в:
 
@@ -22,16 +30,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 - macOS: `~/Library/Application Support/rune-opencode/plugins/opencode-notes/`
 - Linux: `${XDG_DATA_HOME:-$HOME/.local/share}/rune-opencode/plugins/opencode-notes/`
 
-## Первый запуск
+## Obsidian
 
-Открой **Settings → Kvasir → Storage**:
-
-1. Выбери папку Vault. Это обычная папка с Markdown.
-2. Задачи можно держать внутри Vault в `.rune` или в отдельной папке.
-3. Индекс LanceDB — по умолчанию или в своей папке.
-4. Нажми **Check**, затем **Apply**.
-
-Сайдкар и семантический поиск требуют [Bun](https://bun.sh). Без Bun плагин работает, но поиск по смыслу отключён.
+Заметки хранятся в обычных Markdown-файлах. Папку Vault можно открыть в Obsidian как обычный Vault — плагин Obsidian не нужен.
 
 ## Что внутри
 
