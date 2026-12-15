@@ -717,6 +717,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (noteId && !inScope(currentNote(), scope)) selectNote(undefined);
         if (sourceId && !inScope(currentSource(), scope)) selectSource(undefined);
         changed.Fire();
+        if (view === "db") loadDbOverview();
     }
 
     async function addProject() {
@@ -772,7 +773,7 @@ module.exports = plugin.defineWindow((ctx) => {
         dbOverviewError = "";
         changed.Fire();
         try {
-            dbOverview = await embeddings.overview({ limit: 200 });
+            dbOverview = await embeddings.overview({ limit: 200, scope_key: activeScope() || "global" });
         } catch (error) {
             dbOverviewError = String((error && error.message) || error);
         }
@@ -788,7 +789,7 @@ module.exports = plugin.defineWindow((ctx) => {
         changed.Fire();
         try {
             await embeddings.reindex();
-            dbOverview = await embeddings.overview({ limit: 200 });
+            dbOverview = await embeddings.overview({ limit: 200, scope_key: activeScope() || "global" });
         } catch (error) {
             dbOverviewError = String((error && error.message) || error);
         }
@@ -3685,9 +3686,12 @@ module.exports = plugin.defineWindow((ctx) => {
                         label: "Reindex database", variant: dbReindexing ? "ghost" : "neutral",
                     }),
                 ]),
-                weak((info.model || "model") + " · " + info.dim + " dim · " + (info.dtype || "") + " · " + (info.table || "table")),
+                weak((info.scope === "global" ? "Global" : (info.scope || "")) + " · " + (info.model || "model") + " · " + info.dim + " dim · " + (info.dtype || "") + " · " + (info.table || "table")),
                 ui.text("DB: " + (info.dbDir || ""), { size: 10, color: "text-weaker", w: "full", wrap: true }),
                 weak((info.notes || 0) + (info.notes === 1 ? " note" : " notes") + " · " + (info.rows || 0) + (info.rows === 1 ? " chunk" : " chunks") + " · DB size " + formatBytes(info.sizeBytes)),
+                ...(Array.isArray(info.databases) && info.databases.length ? [ui.text("Databases: " + info.databases.map((db) => (db.scope === "global" ? "Global" : db.scope) + " — " + formatBytes(db.sizeBytes) + " (" + db.rows + ")").join(" · "), {
+                    size: 10, color: "text-weaker", w: "full", wrap: true,
+                })] : []),
                 ...(dbOverviewError ? [ui.text("Error: " + dbOverviewError, { size: 11, color: "status-danger", w: "full", wrap: true })] : []),
             ]),
             ...(chunks.length ? [ui.col({

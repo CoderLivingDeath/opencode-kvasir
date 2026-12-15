@@ -1,4 +1,5 @@
 import * as lancedb from "@lancedb/lancedb";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,26 +13,79 @@ export function dbDir(): string {
     return path.resolve(process.env.NOTES_EMBED_DB || path.join(base, "opencode-notes", "lancedb"));
 }
 
-let dbPromise: Promise<any> | undefined;
+function scopesRoot(): string {
+    return path.join(dbDir(), "scopes");
+}
 
-function getDb(): Promise<any> {
-    if (!dbPromise) {
-        fs.mkdirSync(dbDir(), { recursive: true });
-        dbPromise = lancedb.connect(dbDir());
+export function scopeKeyOf(note: NotePayload): string {
+    return note.project || "global";
+}
+
+function scopeDir(scopeKey: string): string {
+    if (scopeKey === "global") return path.join(scopesRoot(), "global");
+    const hash = createHash("sha256").update(scopeKey).digest("hex").slice(0, 16);
+    const base = scopeKey.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).pop() || "project";
+    const safe = base.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 32) || "project";
+    return path.join(scopesRoot(), "projects", safe + "-" + hash);
+}
+
+function writeScopeMeta(scopeKey: string, dir: string): void {
+    try {
+        fs.writeFileSync(path.join(dir, "scope.json"), JSON.stringify({ scope: scopeKey }), "utf8");
+    } catch {}
+}
+
+function readScopeMeta(dir: string): string | null {
+    try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(dir, "scope.json"), "utf8"));
+        return parsed && typeof parsed.scope === "string" ? parsed.scope : null;
+    } catch {
+        return null;
     }
-    return dbPromise;
 }
 
-async function tableExists(): Promise<boolean> {
-    const db = await getDb();
-    const names = await db.tableNames();
-    return names.includes(TABLE_NAME);
+function listScopes(): { scope: string; dir: string }[] {
+    const result: { scope: string; dir: string }[] = [];
+    const global = path.join(scopesRoot(), "global");
+    if (fs.existsSync(global)) {
+        result.push({ scope: readScopeMeta(global) || "global", dir: global });
+    }
+    const projects = path.join(scopesRoot(), "projects");
+    if (fs.existsSync(projects)) {
+        for (const entry of fs.readdirSync(projects, { withFileTypes: true })) {
+            if (!entry.isDirectory()) continue;
+            const dir = path.join(projects, entry.name);
+            const scope = readScopeMeta(dir);
+            if (scope) result.push({ scope, dir });
+        }
+    }
+    return result;
 }
 
-async function openTable(): Promise<any> {
-    if (!(await tableExists())) return null;
-    const db = await getDb();
-    return db.openTable(TABLE_NAME);
+const dbCache = new Map<string, Promise<any>>();
+
+async function openScopeDb(scopeKey: string, create = false): Promise<{ dir: string; db: any } | null> {
+    const dir = scopeDir(scopeKey);
+    if (create) {
+        fs.mkdirSync(dir, { recursive: true });
+        writeScopeMeta(scopeKey, dir);
+    } else if (!fs.existsSync(dir)) {
+        return null;
+    }
+    let promise = dbCache.get(dir);
+    if (!promise) {
+        promise = lancedb.connect(dir);
+        dbCache.set(dir, promise);
+    }
+    return { dir, db: await promise };
+}
+
+async function openScopeTable(scopeKey: string): Promise<{ dir: string; db: any; table: any } | null> {
+    const opened = await openScopeDb(scopeKey, false);
+    if (!opened) return null;
+    const names = await opened.db.tableNames();
+    if (!names.includes(TABLE_NAME)) return { dir: opened.dir, db: opened.db, table: null };
+    return { dir: opened.dir, db: opened.db, table: await opened.db.openTable(TABLE_NAME) };
 }
 
 function sqlString(value: string): string {
@@ -48,9 +102,8 @@ function directorySize(dir: string): number {
     }
     for (const entry of entries) {
         const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-            total += directorySize(full);
-        } else if (entry.isFile()) {
+        if (entry.isDirectory()) total += directorySize(full);
+        else if (entry.isFile()) {
             try {
                 total += fs.statSync(full).size;
             } catch {}
@@ -74,13 +127,13 @@ async function ensureFts(table: any): Promise<void> {
     }
 }
 
-function buildRows(note: NotePayload, chunks: { index: number; text: string }[], vectors: number[][], hash: string, indexedAt: number) {
+function buildRows(note: NotePayload, scopeKey: string, chunks: { index: number; text: string }[], vectors: number[][], hash: string, indexedAt: number) {
     const info = modelInfo();
     return chunks.map((chunk, i) => ({
         chunk_id: note.id + ":" + chunk.index,
         note_id: note.id,
         title: note.title || "",
-        scope_key: note.project || "global",
+        scope_key: scopeKey,
         folder_id: note.folderId || "",
         is_task: note.isTask === true ? 1 : 0,
         status: note.status || "",
@@ -95,75 +148,141 @@ function buildRows(note: NotePayload, chunks: { index: number; text: string }[],
     }));
 }
 
+async function scopeSummary(scopeKey: string) {
+    const dir = scopeDir(scopeKey);
+    let hasTable = false;
+    let rows = 0;
+    let notes = 0;
+    try {
+        const opened = await openScopeTable(scopeKey);
+        if (opened && opened.table) {
+            hasTable = true;
+            rows = await opened.table.countRows();
+            if (rows > 0) {
+                try {
+                    const ids = await opened.table.query().select(["note_id"]).toArray();
+                    notes = new Set(ids.map((row: any) => row.note_id)).size;
+                } catch {}
+            }
+        }
+    } catch {}
+    return { scope: scopeKey, dir, hasTable, rows, notes, sizeBytes: directorySize(dir) };
+}
+
+async function databaseSummaries() {
+    const scopes = listScopes();
+    const summaries = [];
+    for (const entry of scopes) summaries.push(await scopeSummary(entry.scope));
+    summaries.sort((a, b) => {
+        if (a.scope === "global") return 1;
+        if (b.scope === "global") return -1;
+        return a.scope.localeCompare(b.scope);
+    });
+    return summaries;
+}
+
 export async function syncNotes(notes: NotePayload[], force = false) {
-    const incoming = new Map<string, NotePayload>();
+    const incomingByScope = new Map<string, Map<string, NotePayload>>();
     for (const note of notes || []) {
         if (!note || !note.id) continue;
-        incoming.set(note.id, note);
+        const scopeKey = scopeKeyOf(note);
+        let map = incomingByScope.get(scopeKey);
+        if (!map) {
+            map = new Map();
+            incomingByScope.set(scopeKey, map);
+        }
+        map.set(note.id, note);
     }
-    let table = await openTable();
-    let existing = new Map<string, string>();
-    if (table) {
-        try {
-            const rows = await table.query().select(["note_id", "content_hash"]).toArray();
-            for (const row of rows) {
-                if (!existing.has(row.note_id)) existing.set(row.note_id, row.content_hash);
+    const knownScopes = new Set<string>();
+    for (const entry of listScopes()) knownScopes.add(entry.scope);
+    for (const scopeKey of incomingByScope.keys()) knownScopes.add(scopeKey);
+
+    let added = 0;
+    let updated = 0;
+    let removed = 0;
+    let unchanged = 0;
+    let chunks = 0;
+
+    for (const scopeKey of knownScopes) {
+        const incoming = incomingByScope.get(scopeKey) || new Map<string, NotePayload>();
+        const opened = await openScopeTable(scopeKey);
+        let table = opened ? opened.table : null;
+        const existing = new Map<string, string>();
+        if (table) {
+            try {
+                const rows = await table.query().select(["note_id", "content_hash"]).toArray();
+                for (const row of rows) if (!existing.has(row.note_id)) existing.set(row.note_id, row.content_hash);
+            } catch (error: any) {
+                console.error("notes-sidecar: failed to read existing rows:", error?.message || error);
             }
-        } catch (error: any) {
-            console.error("notes-sidecar: failed to read existing rows:", error?.message || error);
-            existing = new Map();
+        }
+        const changed: NotePayload[] = [];
+        for (const note of incoming.values()) {
+            const hash = hashNote(note);
+            if (force || existing.get(note.id) !== hash) changed.push(note);
+        }
+        const removedIds: string[] = [];
+        for (const id of existing.keys()) {
+            if (!incoming.has(id)) removedIds.push(id);
+        }
+        const scopeUnchanged = incoming.size - changed.length;
+        unchanged += scopeUnchanged;
+        if (!changed.length && !removedIds.length) continue;
+        if (table) {
+            for (const note of changed) await table.delete("note_id = " + sqlString(note.id));
+            for (const id of removedIds) await table.delete("note_id = " + sqlString(id));
+        }
+        const rows: any[] = [];
+        const indexedAt = Date.now();
+        for (const note of changed) {
+            if (existing.has(note.id)) updated++;
+            else added++;
+            const noteChunks = chunkNote(note);
+            if (!noteChunks.length) continue;
+            const vectors = await embedDocuments(noteChunks.map((chunk) => ({ text: chunk.text, title: note.title })));
+            rows.push(...buildRows(note, scopeKey, noteChunks, vectors, hashNote(note), indexedAt));
+        }
+        removed += removedIds.length;
+        if (rows.length) {
+            if (!table) {
+                const created = await openScopeDb(scopeKey, true);
+                if (!created) throw new Error("Could not create scope database: " + scopeKey);
+                table = await created.db.createTable(TABLE_NAME, rows);
+            } else {
+                await table.add(rows);
+                // metadata file already exists
+            }
+            await ensureFts(table);
+            chunks += rows.length;
         }
     }
-    const changed: NotePayload[] = [];
-    for (const note of incoming.values()) {
-        const hash = hashNote(note);
-        if (force || existing.get(note.id) !== hash) changed.push(note);
-    }
-    const removed: string[] = [];
-    for (const id of existing.keys()) {
-        if (!incoming.has(id)) removed.push(id);
-    }
-    const unchanged = incoming.size - changed.length;
-    if (!changed.length && !removed.length) {
-        return { added: 0, updated: 0, removed: 0, unchanged, chunks: 0, totalRows: table ? await table.countRows() : 0 };
-    }
-    if (table) {
-        for (const id of changed) await table.delete("note_id = " + sqlString(id));
-        for (const id of removed) await table.delete("note_id = " + sqlString(id));
-    }
-    const rows: any[] = [];
-    const indexedAt = Date.now();
-    for (const note of changed) {
-        const chunks = chunkNote(note);
-        if (!chunks.length) continue;
-        const vectors = await embedDocuments(chunks.map((chunk) => ({ text: chunk.text, title: note.title })));
-        rows.push(...buildRows(note, chunks, vectors, hashNote(note), indexedAt));
-    }
-    if (rows.length) {
-        if (!table) {
-            const db = await getDb();
-            table = await db.createTable(TABLE_NAME, rows);
-        } else {
-            await table.add(rows);
-        }
-        await ensureFts(table);
-    }
-    const totalRows = table ? await table.countRows() : 0;
+
+    const databases = await databaseSummaries();
     return {
-        added: changed.length,
-        updated: changed.length,
-        removed: removed.length,
+        added,
+        updated,
+        removed,
         unchanged,
-        chunks: rows.length,
-        totalRows,
+        chunks,
+        totalRows: databases.reduce((sum, item) => sum + item.rows, 0),
+        databases,
     };
 }
 
 export async function reindexNotes(notes: NotePayload[]) {
-    const db = await getDb();
-    if (await tableExists()) await db.dropTable(TABLE_NAME);
-    const result = await syncNotes(notes, true);
-    return result;
+    for (const entry of listScopes()) {
+        try {
+            const opened = await openScopeDb(entry.scope, false);
+            if (!opened) continue;
+            const names = await opened.db.tableNames();
+            if (names.includes(TABLE_NAME)) await opened.db.dropTable(TABLE_NAME);
+        } catch {}
+    }
+    dbCache.clear();
+    try {
+        fs.rmSync(scopesRoot(), { recursive: true, force: true });
+    } catch {}
+    return syncNotes(notes, true);
 }
 
 export async function searchNotes(params: {
@@ -175,51 +294,71 @@ export async function searchNotes(params: {
 }) {
     const query = String(params.query || "").trim();
     if (!query) throw new Error("Query is required.");
-    const table = await openTable();
-    if (!table) return { results: [], totalRows: 0 };
     const limit = Math.max(1, Math.min(30, Number(params.k) || 6));
+    const scopeKeys = Array.isArray(params.scope_keys) && params.scope_keys.length
+        ? [...new Set(params.scope_keys.map(String))]
+        : listScopes().map((entry) => entry.scope);
     const filters: string[] = [];
-    if (Array.isArray(params.scope_keys) && params.scope_keys.length) {
-        filters.push("scope_key IN (" + params.scope_keys.map(sqlString).join(", ") + ")");
-    }
     if (params.folder_id !== undefined) filters.push("folder_id = " + sqlString(String(params.folder_id || "")));
     if (params.is_task !== undefined) filters.push("is_task = " + (params.is_task ? 1 : 0));
     const where = filters.join(" AND ");
     const candidateLimit = Math.max(limit * 3, 12);
-    let vectorRows: any[] = [];
-    let ftsRows: any[] = [];
+
+    const tables: any[] = [];
+    let totalRows = 0;
+    for (const scopeKey of scopeKeys) {
+        const opened = await openScopeTable(scopeKey);
+        if (opened && opened.table) {
+            tables.push(opened.table);
+            totalRows += await opened.table.countRows();
+        }
+    }
+    if (!tables.length) return { results: [], totalRows: 0 };
+
+    let queryVector: number[] | null = null;
     let vectorError: any = null;
     try {
-        const vector = await embedQuery(query);
-        let q = table.vectorSearch(vector).distanceType("cosine").limit(candidateLimit);
-        if (where) q = q.where(where);
-        vectorRows = await q.toArray();
+        queryVector = await embedQuery(query);
     } catch (error: any) {
         vectorError = error;
     }
-    try {
-        if (typeof table.search === "function") {
-            let q = table.search(query, "fts", "chunk_text").limit(candidateLimit);
-            if (where) q = q.where(where);
-            ftsRows = await q.toArray();
+    const vectorAll: any[] = [];
+    const ftsAll: any[] = [];
+    for (const table of tables) {
+        if (queryVector) {
+            try {
+                let q = table.vectorSearch(queryVector).distanceType("cosine").limit(candidateLimit);
+                if (where) q = q.where(where);
+                vectorAll.push(...await q.toArray());
+            } catch (error: any) {
+                vectorError = vectorError || error;
+            }
         }
-    } catch (error: any) {
-        console.error("notes-sidecar: FTS search failed:", error?.message || error);
+        try {
+            if (typeof table.search === "function") {
+                let q = table.search(query, "fts", "chunk_text").limit(candidateLimit);
+                if (where) q = q.where(where);
+                ftsAll.push(...await q.toArray());
+            }
+        } catch (error: any) {
+            console.error("notes-sidecar: FTS search failed:", error?.message || error);
+        }
     }
-    if (vectorError && !ftsRows.length) throw vectorError;
+    if (vectorError && !ftsAll.length) throw vectorError;
+
+    vectorAll.sort((a, b) => {
+        const da = typeof a._distance === "number" ? a._distance : Infinity;
+        const db = typeof b._distance === "number" ? b._distance : Infinity;
+        return da - db;
+    });
+    ftsAll.sort((a, b) => (typeof b._score === "number" ? b._score : 0) - (typeof a._score === "number" ? a._score : 0));
+
     const merged = new Map<string, any>();
     const merge = (row: any, rank: number, source: "vector" | "fts") => {
         const id = row.chunk_id;
         let entry = merged.get(id);
         if (!entry) {
-            entry = {
-                row,
-                rrf: 0,
-                vectorRank: null,
-                ftsRank: null,
-                vectorScore: null,
-                ftsScore: null,
-            };
+            entry = { row, rrf: 0, vectorRank: null, ftsRank: null, vectorScore: null, ftsScore: null };
             merged.set(id, entry);
         }
         entry.rrf += 1 / (60 + rank + 1);
@@ -232,8 +371,8 @@ export async function searchNotes(params: {
         }
         if (!entry.row.chunk_text && row.chunk_text) entry.row = row;
     };
-    vectorRows.forEach((row, index) => merge(row, index, "vector"));
-    ftsRows.forEach((row, index) => merge(row, index, "fts"));
+    vectorAll.forEach((row, index) => merge(row, index, "vector"));
+    ftsAll.forEach((row, index) => merge(row, index, "fts"));
     const sorted = [...merged.values()].sort((a, b) => b.rrf - a.rrf);
     const perNote = new Map<string, number>();
     const results: any[] = [];
@@ -259,16 +398,19 @@ export async function searchNotes(params: {
         });
         if (results.length >= limit) break;
     }
-    return { results, totalRows: await table.countRows() };
+    return { results, totalRows };
 }
 
-export async function overview(params: { limit?: number; offset?: number } = {}) {
-    const info = await status();
-    const table = await openTable();
-    if (!table) return { ...info, chunks: [], total: 0 };
+export async function overview(params: { limit?: number; offset?: number; scope_key?: string } = {}) {
+    const scopeKey = String(params.scope_key || "global");
+    const summary = await scopeSummary(scopeKey);
+    const databases = await databaseSummaries();
+    const info = { ...modelInfo(), table: TABLE_NAME, scope: scopeKey, dbDir: summary.dir, hasTable: summary.hasTable, rows: summary.rows, notes: summary.notes, sizeBytes: summary.sizeBytes, databases };
+    if (!summary.hasTable) return { ...info, chunks: [], total: 0 };
     let rows: any[] = [];
     try {
-        rows = await table.query().select([
+        const opened = await openScopeTable(scopeKey);
+        rows = await opened.table.query().select([
             "chunk_id", "note_id", "title", "scope_key", "folder_id", "is_task", "status",
             "chunk_index", "chunk_text", "content_hash", "updated_at", "indexed_at", "model", "dim",
         ]).toArray();
@@ -300,28 +442,21 @@ export async function overview(params: { limit?: number; offset?: number } = {})
     };
 }
 
-export async function status() {
+export async function status(params: { scope_key?: string } = {}) {
     const info = modelInfo();
-    let rows = 0;
-    let notes = 0;
-    let hasTable = false;
-    try {
-        const table = await openTable();
-        if (table) {
-            hasTable = true;
-            rows = await table.countRows();
-            try {
-                const ids = await table.query().select(["note_id"]).toArray();
-                notes = new Set(ids.map((row: any) => row.note_id)).size;
-            } catch {
-                notes = 0;
-            }
-        }
-    } catch (error: any) {
-        return {
-            ...info, dbDir: dbDir(), table: TABLE_NAME, hasTable: false, rows: 0, notes: 0,
-            sizeBytes: directorySize(dbDir()), error: String(error?.message || error),
-        };
+    if (params.scope_key) {
+        const summary = await scopeSummary(String(params.scope_key));
+        return { ...info, table: TABLE_NAME, dbDir: summary.dir, scope: summary.scope, hasTable: summary.hasTable, rows: summary.rows, notes: summary.notes, sizeBytes: summary.sizeBytes };
     }
-    return { ...info, dbDir: dbDir(), table: TABLE_NAME, hasTable, rows, notes, sizeBytes: directorySize(dbDir()) };
+    const databases = await databaseSummaries();
+    return {
+        ...info,
+        table: TABLE_NAME,
+        dbDir: dbDir(),
+        hasTable: databases.some((item) => item.hasTable),
+        rows: databases.reduce((sum, item) => sum + item.rows, 0),
+        notes: databases.reduce((sum, item) => sum + item.notes, 0),
+        sizeBytes: databases.reduce((sum, item) => sum + item.sizeBytes, 0),
+        databases,
+    };
 }

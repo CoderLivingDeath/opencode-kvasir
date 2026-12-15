@@ -61,22 +61,34 @@ test("sync, search and incremental updates", async () => {
     const first = await syncNotes(baseNotes);
     expect(first.chunks).toBeGreaterThanOrEqual(3);
     expect(first.added).toBe(3);
+    expect(first.updated).toBe(0);
     expect(first.totalRows).toBe(first.chunks);
+    expect(first.databases.length).toBe(2);
 
     const st = await status();
     expect(st.hasTable).toBe(true);
     expect(st.rows).toBe(first.chunks);
     expect(st.notes).toBe(3);
     expect(st.sizeBytes).toBeGreaterThan(0);
-    const view = await overview({ limit: 10 });
-    expect(view.sizeBytes).toBe(st.sizeBytes);
-    expect(view.total).toBe(first.chunks);
-    expect(view.chunks.length).toBe(first.chunks);
+    expect(st.databases.length).toBe(2);
+    const projectDb = first.databases.find((item: any) => item.scope === project);
+    const globalDb = first.databases.find((item: any) => item.scope === "global");
+    expect(projectDb.dir).not.toBe(globalDb.dir);
+
+    const view = await overview({ limit: 10, scope_key: project });
+    expect(view.total).toBe(projectDb.rows);
+    expect(view.chunks.length).toBe(projectDb.rows);
+    expect(view.chunks.every((chunk: any) => chunk.scope === project)).toBe(true);
     expect(view.chunks[0].text).toBeTruthy();
     expect(view.chunks[0].vector).toBeUndefined();
+    expect(view.sizeBytes).toBe(projectDb.sizeBytes);
+    const globalView = await overview({ limit: 10, scope_key: "global" });
+    expect(globalView.chunks.length).toBe(globalDb.rows);
+    expect(globalView.chunks.every((chunk: any) => chunk.scope === "global")).toBe(true);
 
     const same = await syncNotes(baseNotes);
     expect(same.added).toBe(0);
+    expect(same.updated).toBe(0);
     expect(same.chunks).toBe(0);
     expect(same.unchanged).toBe(3);
 
@@ -99,7 +111,8 @@ test("sync, search and incremental updates", async () => {
 
     const changed = baseNotes.map((note) => note.id === "n3" ? { ...note, body: "Новое описание: проверить roadmap и gantt." } : note);
     const update = await syncNotes(changed);
-    expect(update.added).toBe(1);
+    expect(update.updated).toBe(1);
+    expect(update.added).toBe(0);
     expect(update.unchanged).toBe(2);
     const newSearch = await searchNotes({ query: "roadmap gantt", k: 5, scope_keys: [project] });
     expect(newSearch.results[0].note_id).toBe("n3");
