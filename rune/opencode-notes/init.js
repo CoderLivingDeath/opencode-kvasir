@@ -127,6 +127,17 @@ module.exports = plugin.defineWindow((ctx) => {
     let readClock;
     const readTtl = 8000;
 
+    function cleanStoredProjects() {
+        const data = notes.Get();
+        const list = Array.isArray(data.projects) ? data.projects : [];
+        const cleaned = [...new Set(list
+            .filter((item) => typeof item === "string" && item.trim())
+            .map((item) => normProject(item))
+            .filter((item) => item && item !== "null" && item !== "undefined"))];
+        if (cleaned.length !== list.length) notes.Set({ ...data, projects: cleaned });
+    }
+    cleanStoredProjects();
+
     registerNotesTools(ctx, { notes, toolsEnabled, embeddings });
 
     for (const [editor, hasSelection, write] of [
@@ -551,8 +562,9 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         const stored = Array.isArray(notes.Get().projects) ? notes.Get().projects : [];
         for (const item of stored) {
+            if (typeof item !== "string") continue;
             const directory = normProject(item);
-            if (directory && !seen.has(directory)) {
+            if (directory && directory !== "null" && directory !== "undefined" && !seen.has(directory)) {
                 seen.add(directory);
                 paths.push(directory);
             }
@@ -720,13 +732,13 @@ module.exports = plugin.defineWindow((ctx) => {
                 title: "Add project",
                 placeholder: "C:\\path\\to\\project",
             });
-            if (answer === undefined) return;
             picked = answer;
         }
-        if (!picked) return;
-        const cleaned = String(picked).trim().replace(/^["']+|["']+$/g, "");
+        if (typeof picked !== "string" || picked === null) return;
+        const cleaned = picked.trim().replace(/^["']+|["']+$/g, "");
+        if (!cleaned) return;
         const directory = normProject(cleaned);
-        if (!directory) return;
+        if (!directory || directory === "null" || directory === "undefined") return;
         const data = notes.Get();
         const stored = Array.isArray(data.projects) ? data.projects : [];
         if (!stored.includes(directory)) {
