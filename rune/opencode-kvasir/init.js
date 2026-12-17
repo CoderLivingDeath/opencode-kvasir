@@ -9,7 +9,7 @@ const { createNotesStorage, readTtl } = require("./storage");
 const { createCanvas, canvasIdentity } = require("./canvas");
 const { screenshot } = require("./screenshot");
 const createDbView = require("./db-view");
-const { linkId, parseGraph, repel, attractGroups, graphCluster, graphPosition, graphPositions, graphNodeRadius, resolveWiki, collectLinks, linkifyNotes } = require("./graph");
+const { linkId, parseGraph, repel, attractGroups, graphClusters, graphPosition, graphPositions, graphNodeRadius, resolveWiki, collectLinks, linkifyNotes } = require("./graph");
 
 const button = (text, onPress, props) => ui.button({ text, onPress, size: "small", ...props });
 const weak = (text) => ui.text(text, { size: 12, color: "text-weak" });
@@ -4942,22 +4942,22 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         setGraphGroups(graphGroupsOf().filter((group) => group.id !== id));
     }
 
-    function graphGroupColorFor(note, groups = graphGroupsOf()) {
-        return graphGroupFor(note, groups)?.color || null;
-    }
-
-    function graphGroupIdFor(note, groups = graphGroupsOf()) {
-        const group = graphGroupFor(note, groups);
-        return group ? (group.id || group.query) : null;
-    }
-
-    function graphGroupFor(note, groups = graphGroupsOf()) {
-        if (groups.length) {
-            const haystack = noteHaystack(note);
-            const group = groups.find((item) => item.query && haystack.includes(String(item.query).toLowerCase()));
-            if (group) return group;
+    function graphColors(graph, groups) {
+        const rules = groups.filter(g => typeof g?.query === "string" && g.query && typeof g.color === "string")
+            .map(g => ({ ...g, color: Theme.Resolve(g.color).slice(0, 7) }));
+        const key = JSON.stringify(rules);
+        if (graph.colorsKey !== key) {
+            const manual = new Map();
+            if (rules.length) for (const { note } of graph.nodeInfo.values()) {
+                if (!note) continue;
+                const text = noteHaystack(note);
+                const rule = rules.find(g => text.includes(g.query.toLowerCase()));
+                if (rule) manual.set(note.id, { id: "manual:" + (rule.id || rule.query), color: rule.color });
+            }
+            graph.clusters = graphClusters(graph, manual);
+            graph.colorsKey = key;
         }
-        return graphCluster(note);
+        return graph.clusters;
     }
 
     function stepGraphGravity(delta) {
@@ -5331,7 +5331,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
                 ui.spacer(),
                 button("Add", addGraphGroup, { key: "graph-group-add", label: "Add group", icon: "plus", variant: "neutral" }),
             ]),
-            ui.text("Groups color notes whose title or text contains the query.", {
+            ui.text("Colors follow links. Groups override colors for matching titles or text.", {
                 size: 10, color: "text-weaker", w: "full", wrap: true,
             }),
         ]);
@@ -5347,10 +5347,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         }
         const { nodeInfo, edges, degrees, localNodes, signature } = graphParseCache;
         const hasLocal = localNodes.size > 0;
-        const graphGroups = graphGroupsOf(data);
-        const nodeGroups = new Map([...nodeInfo.values()].map((info) => {
-            return [info.id, info.note ? graphGroupIdFor(info.note, graphGroups) : null];
-        }));
+        const { group: nodeGroups, colors } = graphColors(graphParseCache, graphGroupsOf(data));
         const layoutSignature = JSON.stringify([signature, [...nodeGroups]]);
         if (!nodeInfo.size) {
             saveGraphLayout();
@@ -5482,7 +5479,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
             const dim = hasLocal && !localNodes.has(info.id);
             const read = info.note ? readFade(info.note) : 0;
             const column = info.note?.isTask ? columns.find((item) => item.id === noteColumn(info.note, columns)) : null;
-            const groupColor = info.note ? graphGroupColorFor(info.note, graphGroups) : null;
+            const groupColor = colors.has(info.id) ? ui.hex(colors.get(info.id)) : null;
             const fill = info.missing ? "bg-base" : groupColor || (active ? "accent" : (column && column.color) || "accent");
             const hit = Math.max(radius * 2, 24);
             graphNodeHits.push({ id: info.id, x: at.x, y: at.y, radius: Math.max(10, radius + 6), missing: info.missing });

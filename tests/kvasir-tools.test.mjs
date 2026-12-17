@@ -11,7 +11,7 @@ assert.ok(icons.filter(name => name.endsWith(".svg")).length <= 64, "Rune loads 
 const { registerKvasirTools } = require("../rune/opencode-kvasir/tools.js");
 const { kanbanNumbers, cardFields, kanbanWidth, cardIndexAt, columnsOf, fieldsOf, initialNotes, initialStorageSettings, inScope, nextOrder, normProject, noteColumn, noteParts, notePreview, noteTemplate, projectFolders, setNoteProp } = require("../rune/opencode-kvasir/model.js");
 
-const { parseGraph, repel, attractGroups, graphCluster, graphPosition, graphPositions, graphNodeRadius } = require("../rune/opencode-kvasir/graph.js");
+const { parseGraph, repel, attractGroups, graphClusters, graphPosition, graphPositions, graphNodeRadius } = require("../rune/opencode-kvasir/graph.js");
 const docs = [
     { id: "a", title: "Alpha", body: "[[Beta]] [[Beta]] notes:%zz [[Missing]]" },
     { id: "b", title: "Beta", body: "[[Alpha]]" },
@@ -89,16 +89,30 @@ assert.equal(groupedNodes[2].vx, 0);
 assert.equal(groupedNodes[3].vx, 0);
 assert.equal(groupedNodes[4].vx, 0);
 assert.equal(groupedNodes[5].vx, 5);
-const cluster = title => graphCluster({ title });
-const external = cluster("Demo · Публичная — Обзор");
-const internal = cluster("Demo · Приватная — Обзор");
-assert.equal(external.color, "status-info");
-assert.equal(internal.color, "status-success");
-assert.notEqual(external.id, internal.id);
-assert.deepEqual(cluster("Demo — карта публичной документации"), external);
-assert.deepEqual(cluster("Demo — карта приватной документации"), internal);
-assert.notEqual(cluster("Other · Публичная — Обзор").id, external.id);
-assert.equal(cluster("Demo — обзор"), null);
+const linked = (pairs, manual) => {
+    const edges = pairs.split(" ").map(([from, to]) => ({ from, to }));
+    const nodeInfo = new Map(edges.flatMap(e => [e.from, e.to]).map(id => [id, { missing: id === "?" }]));
+    return graphClusters({ nodeInfo, edges }, manual);
+};
+const communities = linked("ab bc ac cd de ef df");
+assert.equal(communities.group.get("a"), communities.group.get("c"));
+assert.equal(communities.group.get("d"), communities.group.get("f"));
+assert.notEqual(communities.group.get("c"), communities.group.get("d"));
+assert.deepEqual(linked("fd fe ed dc ca cb ba a?"), communities);
+for (const [a, b] of ["ab", "bc", "ac", "cd", "de", "ef", "df"]) {
+    assert.notEqual(communities.colors.get(a), communities.colors.get(b));
+}
+const fixedColors = new Map([
+    ["r", { id: "red", color: "#ff0000" }], ["b", { id: "blue", color: "#0000ff" }],
+    ["x", { id: "red", color: "#ff0000" }], ["y", { id: "blue", color: "#0000ff" }],
+]);
+const redHub = linked("ar ab rx", fixedColors).colors;
+const blueHub = linked("ar ab by", fixedColors).colors;
+assert.equal(redHub.get("r"), "#ff0000");
+assert.equal(blueHub.get("b"), "#0000ff");
+assert.ok(parseInt(redHub.get("a").slice(1, 3), 16) > parseInt(blueHub.get("a").slice(1, 3), 16));
+assert.ok(parseInt(redHub.get("a").slice(5), 16) < parseInt(blueHub.get("a").slice(5), 16));
+assert.equal(graphClusters(graph).colors.has("missing:missing"), false);
 assert.deepEqual(graphPosition({ a: { x: 12.5, y: -8 } }, "a"), { x: 12.5, y: -8 });
 assert.equal(graphPosition({ a: { x: "12", y: -8 } }, "a"), null);
 assert.deepEqual(graphPositions([

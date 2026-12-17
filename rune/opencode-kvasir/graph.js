@@ -442,11 +442,119 @@ function attractGroups(nodes, strength, alpha) {
     }
 }
 
-function graphCluster(note) {
-    const match = /^(.+?)(?: · (Публичная|Приватная) —| — карта (публичной|приватной) документации$)/i.exec(note?.title || "");
-    if (!match) return null;
-    const isPublic = (match[2] || match[3]).toLowerCase().startsWith("публичн");
-    return { id: "docs:" + match[1] + (isPublic ? ":public" : ":private"), color: isPublic ? "status-info" : "status-success" };
+// Local modularity moves: prefer communities with more links than their total degree predicts.
+function communities(neighbors) {
+    const ids = [...neighbors.keys()].sort();
+    ids.sort((a, b) => neighbors.get(a).length - neighbors.get(b).length);
+    const group = new Map(ids.map(id => [id, id]));
+    const volume = new Map(ids.map(id => [id, neighbors.get(id).length]));
+    const total = [...volume.values()].reduce((sum, n) => sum + n, 0);
+    for (let pass = 0; pass < 12; pass++) {
+        let moved = false;
+        for (const id of ids) {
+            const links = neighbors.get(id);
+            const current = group.get(id);
+            volume.set(current, volume.get(current) - links.length);
+            const counts = new Map([[current, 0]]);
+            for (const other of links) {
+                const key = group.get(other);
+                counts.set(key, (counts.get(key) || 0) + 1);
+            }
+            let best = current, max = -Infinity;
+            for (const [key, count] of counts) {
+                const score = count * total - links.length * volume.get(key);
+                if (score > max) { best = key; max = score; }
+            }
+            if (best !== current) moved = true;
+            group.set(id, best);
+            volume.set(best, volume.get(best) + links.length);
+        }
+        if (!moved) break;
+    }
+    return group;
+}
+
+const palette = ["#4796F2", "#F39137", "#35BC88", "#C475EF", "#F05977", "#2BBECF", "#C5B039", "#8878F5"];
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const hexColor = channels => "#" + channels.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+
+function colorDistance(a, b) {
+    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+}
+
+function graphClusters({ nodeInfo, edges }, manual = new Map()) {
+    const neighbors = new Map();
+    for (const { from, to } of edges) {
+        if (nodeInfo.get(from).missing || nodeInfo.get(to).missing) continue;
+        if (!neighbors.has(from)) neighbors.set(from, []);
+        if (!neighbors.has(to)) neighbors.set(to, []);
+        neighbors.get(from).push(to);
+        neighbors.get(to).push(from);
+    }
+    for (const links of neighbors.values()) links.sort();
+    const group = communities(neighbors);
+    const colors = new Map();
+    const base = new Map();
+    for (const [id, rule] of manual) {
+        group.set(id, rule.id);
+        colors.set(id, rule.color);
+        base.set(rule.id, rgb(rule.color));
+    }
+    const adjacent = new Map();
+    for (const [id, key] of group) {
+        if (!adjacent.has(key)) adjacent.set(key, new Set());
+        for (const other of neighbors.get(id) || []) {
+            if (group.get(other) !== key) adjacent.get(key).add(group.get(other));
+        }
+    }
+    // Color the most constrained groups first, reusing colors far from their neighbors.
+    const keys = [...adjacent.keys()].sort((a, b) => adjacent.get(b).size - adjacent.get(a).size);
+    const choices = palette.map(rgb);
+    const used = new Set();
+    for (const key of keys) {
+        if (base.has(key)) continue;
+        let best, max = -1;
+        for (const color of choices) {
+            let distance = Infinity;
+            for (const other of adjacent.get(key)) {
+                const c = base.get(other);
+                if (c) distance = Math.min(distance, colorDistance(c, color));
+            }
+            if (distance > max || (distance === max && used.has(best) && !used.has(color))) {
+                best = color;
+                max = distance;
+            }
+        }
+        base.set(key, best);
+        used.add(best);
+    }
+    // Mix from the original colors so traversal order cannot amplify a hub's influence.
+    for (const id of [...group.keys()].reverse()) {
+        if (manual.has(id)) continue;
+        const own = base.get(group.get(id));
+        const sum = [0, 0, 0];
+        const taken = [];
+        let total = 0;
+        for (const other of neighbors.get(id)) {
+            const weight = neighbors.get(other).length;
+            const color = base.get(group.get(other));
+            for (let i = 0; i < 3; i++) sum[i] += weight * color[i];
+            total += weight;
+            if (colors.has(other)) taken.push(rgb(colors.get(other)));
+        }
+        const mix = own.map((v, i) => 0.65 * v + 0.35 * sum[i] / total);
+        let best, max = -1;
+        for (const offset of [0, 24, -24, 48, -48]) {
+            const shade = hexColor(mix.map(v => v + offset));
+            const channels = rgb(shade);
+            let distance = Infinity;
+            for (const other of taken) distance = Math.min(distance, colorDistance(channels, other));
+            if (distance > max) { best = shade; max = distance; }
+            if (distance >= 32 ** 2) break;
+        }
+        colors.set(id, best);
+    }
+    return { group, colors };
 }
 
 function graphPosition(layout, id) {
@@ -468,6 +576,6 @@ function graphNodeRadius(degree, size, perLink, zoom = 1, missing = false) {
 }
 
 module.exports = {
-    linkId, parseGraph, repel, attractGroups, graphCluster, graphPosition, graphPositions, graphNodeRadius, resolveWiki, resolveWikiWithLookup, resolveMarkdownTarget,
+    linkId, parseGraph, repel, attractGroups, graphClusters, graphPosition, graphPositions, graphNodeRadius, resolveWiki, resolveWikiWithLookup, resolveMarkdownTarget,
     noteAliasesOf, maskCode, collectLinks, linkifyNotes, normalizeTitleKey, linkLookup,
 };
