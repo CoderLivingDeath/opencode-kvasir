@@ -90,11 +90,11 @@ export function isInsidePath(parent: string, child: string, allowSame = false): 
 
 export function defaultIndexPath(): string {
     const base = process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share");
-    return path.resolve(process.env.NOTES_EMBED_DB || path.join(base, "opencode-notes", "lancedb"));
+    return path.resolve(process.env.NOTES_EMBED_DB || path.join(base, "Kvasir", "lancedb"));
 }
 
 export function defaultVaultPath(): string {
-    return path.join(os.homedir(), "Documents", "Rune Notes");
+    return path.join(os.homedir(), "Documents", "Kvasir");
 }
 
 export function defaultPaths() {
@@ -591,4 +591,3 @@ export function writeJsonIfMissing(target: string, value: any): void {
     if (fs.existsSync(target)) return;
     writeJsonAtomic(target, value);
 }
-

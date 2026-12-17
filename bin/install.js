@@ -28,7 +28,7 @@ function dataBase(platform, env, home) {
 const platform = process.platform;
 const home = os.homedir();
 const pluginDir = process.env.KVASIR_PLUGIN_DIR ||
-    path.join(appDir(platform, process.env, home), "rune-opencode", "plugins", "opencode-notes");
+    path.join(appDir(platform, process.env, home), "rune-opencode", "plugins", "opencode-kvasir");
 const dataDir = process.env.KVASIR_DATA_DIR || path.join(dataBase(platform, process.env, home), "Kvasir");
 const sidecarDir = path.join(dataDir, "sidecar");
 
@@ -62,7 +62,7 @@ if (dryRun) {
     process.exit(0);
 }
 
-const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
+const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
 const backupDir = path.join(dataDir, "backups", "plugin-" + stamp);
 if (fs.existsSync(pluginDir)) {
     copy(pluginDir, backupDir);
@@ -76,6 +76,8 @@ try {
     process.exit(1);
 }
 copy(source, pluginDir);
+fs.writeFileSync(path.join(pluginDir, "runtime-paths.js"),
+    "module.exports = " + JSON.stringify({ sidecar: sidecarDir, bun }) + ";\n");
 console.log("Plugin:", pluginDir);
 
 if (withSidecar) {

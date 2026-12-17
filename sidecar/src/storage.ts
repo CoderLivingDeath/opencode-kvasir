@@ -857,7 +857,7 @@ export function ensureScaffold(paths: ResolvedPaths, options: { create: boolean;
 
 function bindingsFile(session: StorageSession) {
     const base = process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share");
-    return path.join(base, "opencode-notes", "bindings", sha256(session.key + "\n" + session.vaultId) + ".json");
+    return path.join(base, "Kvasir", "bindings", sha256(session.key + "\n" + session.vaultId) + ".json");
 }
 
 function readBindings(session: StorageSession): Record<string, string> {
@@ -2183,7 +2183,7 @@ export { publicProject as mapProjectPath, projectForPath };
 // Local unsaved-draft journal (outside the vault; not part of storage-settings).
 function draftsFilePath(): string {
     const base = process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share");
-    return path.resolve(process.env.NOTES_DRAFTS_FILE || path.join(base, "opencode-notes", "drafts.json"));
+    return path.resolve(process.env.NOTES_DRAFTS_FILE || path.join(base, "Kvasir", "drafts.json"));
 }
 
 function readDraftsFile(): any {

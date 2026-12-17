@@ -14,7 +14,7 @@ import {
 
 function logFile(): string {
     const base = process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share");
-    return path.resolve(process.env.NOTES_SIDECAR_LOG || path.join(base, "opencode-notes", "sidecar.log"));
+    return path.resolve(process.env.NOTES_SIDECAR_LOG || path.join(base, "Kvasir", "sidecar.log"));
 }
 
 function log(...args: any[]) {

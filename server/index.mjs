@@ -94,7 +94,7 @@ function defaultVaultPath(ctx) {
     const configured = (ctx.options && typeof ctx.options.vaultPath === "string" && ctx.options.vaultPath.trim())
         || (process.env.NOTES_VAULT && process.env.NOTES_VAULT.trim());
     if (configured) return configured;
-    return path.join(os.homedir(), "Documents", "Rune Notes");
+    return path.join(os.homedir(), "Documents", "Kvasir");
 }
 
 function createSettingsStore(ctx, saved) {

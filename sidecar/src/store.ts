@@ -30,7 +30,7 @@ function indexRoot(): string {
         return path.join(indexConfig.rootDir, indexConfig.vaultId);
     }
     const base = process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share");
-    return path.resolve(process.env.NOTES_EMBED_DB || path.join(base, "opencode-notes", "lancedb"));
+    return path.resolve(process.env.NOTES_EMBED_DB || path.join(base, "Kvasir", "lancedb"));
 }
 
 function scopesRoot(): string {

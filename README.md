@@ -4,19 +4,19 @@
 
 Репозиторий: [CoderLivingDeath/opencode-kvasir](https://github.com/CoderLivingDeath/opencode-kvasir)
 
-Плагин работает только с Vault. Внутренний ID остался `opencode-notes`, чтобы не потерять старые настройки и привязки.
+Плагин работает только с Vault. При переходе на 0.3 закрой Obsidian и отключи старый плагин. Сделай копию Vault, затем переименуй его папку в `Kvasir` внутри `Documents` или задай путь к существующему Vault в Settings → Kvasir → Storage. Проверь папку задач, повторно настрой OpenRouter при необходимости и выполни Sync.
 
 ## Установка
 
-Через npm:
+Для работы с Vault нужен Bun. Скачай `opencode-kvasir-0.3.0.tgz` из [релиза GitHub](https://github.com/CoderLivingDeath/opencode-kvasir/releases/tag/v0.3.0) и запусти из папки загрузки (Node.js 18+):
 
 ```powershell
-npx opencode-kvasir
+npx --package=./opencode-kvasir-0.3.0.tgz opencode-kvasir
 ```
 
-Пакет ставит плагин, копирует сайдкар и делает резервную копию старой версии. Нужен Node.js 18+.
+Установщик копирует плагин и сайдкар. При обновлении он сохраняет резервную копию установленного плагина с тем же ID.
 
-Или одной командой PowerShell:
+Для Windows также доступна установка последнего релиза через PowerShell:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/CoderLivingDeath/opencode-kvasir/master/install.ps1 | iex"
@@ -24,29 +24,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 Перезапусти Rune и включи **Kvasir** в Settings → Extensions → Plugins.
 
-Вручную: скопируй содержимое `rune/opencode-kvasir/` в:
-
-- Windows: `%APPDATA%\rune-opencode\plugins\opencode-notes\`
-- macOS: `~/Library/Application Support/rune-opencode/plugins/opencode-notes/`
-- Linux: `${XDG_DATA_HOME:-$HOME/.local/share}/rune-opencode/plugins/opencode-notes/`
-
 ### Серверная часть OpenCode
 
-Пакет также содержит серверный плагин OpenCode (`server/index.mjs`): инструменты `kvasir.*` работают в серверных сессиях без окна Rune. Добавь плагин в `opencode.json`:
+Пакет также содержит серверный плагин OpenCode (`server/index.mjs`): инструменты `kvasir.*` работают в серверных сессиях без окна Rune. Распакуй исходники релиза в отдельную папку и укажи её в `opencode.json`:
 
 ```json
 {
-  "plugins": ["opencode-kvasir"]
+  "plugins": ["C:/repos/opencode-kvasir"]
 }
 ```
 
-Для локальной папки можно указать путь: `"C:/repos/opencode-kvasir"`. Vault по умолчанию — `~/Documents/Rune Notes`; переопределяется переменной `NOTES_VAULT` или опцией `{ "package": "opencode-kvasir", "options": { "vaultPath": "D:/Notes" } }`.
+Vault по умолчанию — `~/Documents/Kvasir`; переопределяется переменной `NOTES_VAULT` или опцией `{ "package": "opencode-kvasir", "options": { "vaultPath": "D:/Notes" } }`.
 
 ## Что внутри
 
 - **Notes** — дерево папок, редактор Markdown, свойства, источники.
 - **Sources** — файлы и URL с описаниями и ручной индексацией.
-- **Board** — Kanban, Table и Roadmap из задач текущей области.
+- **Board** — Kanban, Table, Calendar и Roadmap из задач текущей области.
 - **Canvas** — фигуры, стикеры, стрелки, Mind Flow, слои и встроенный Kanban.
 - **Graph** — связи из wiki-ссылок и Markdown-ссылок.
 - **DB** — состояние LanceDB и переиндексация.
@@ -117,7 +111,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 ## Эмбеддинги
 
 В **Settings → Kvasir → Embeddings** по умолчанию выбран **Local** (EmbeddingGemma 300M).
-Для **OpenRouter** используется только `qwen/qwen3-embedding-8b`. Введи API-ключ и нажми **Apply changes**. Rune проверит ключ на тестовой строке и сохранит его в системном хранилище секретов.
+Для **OpenRouter** используется только `qwen/qwen3-embedding-8b`. Нажми **Enter API key…**, введи API-ключ и нажми **Apply changes**. Rune проверит ключ на тестовой строке и сохранит его в системном хранилище секретов.
 
 OpenRouter получает текст заметок и задач, индексируемые фрагменты источников и поисковые запросы. Запросы могут быть платными. Индексы обеих моделей хранятся отдельно на этом компьютере. Чтобы вернуться к локальной модели, выбери **Local** и примени изменения.
 
@@ -152,4 +146,4 @@ bun test
 
 ## Обновление
 
-Снова запусти `install.ps1` или обнови папку плагина из релиза. Настройки, Vault и задачи не трогаются.
+Снова запусти установщик из релиза. Настройки, Vault и задачи не трогаются.

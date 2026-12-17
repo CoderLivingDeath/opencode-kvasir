@@ -124,7 +124,7 @@ export function modelInfo() {
 
 function cacheDir(): string {
     const base = process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share");
-    return path.resolve(process.env.NOTES_MODEL_CACHE || path.join(base, "opencode-notes", "models"));
+    return path.resolve(process.env.NOTES_MODEL_CACHE || path.join(base, "Kvasir", "models"));
 }
 
 function normalize(input: number[], dim: number): number[] {

@@ -1,6 +1,6 @@
 {
   "name": "opencode-kvasir",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Kvasir for OpenCode Rune: notes, tasks, sources, graph, Canvas and agent tools.",
   "license": "MIT",
   "author": "CoderLivingDeath",
@@ -47,7 +47,7 @@
   ],
   "scripts": {
     "test": "node tests/db-view.test.mjs && node tests/canvas.test.mjs && node tests/kvasir-tools.test.mjs && node tests/server.test.mjs",
-    "check": "node --check rune/opencode-kvasir/init.js && node --check rune/opencode-kvasir/canvas.js && node --check rune/opencode-kvasir/canvas-tools.js && node --check rune/opencode-kvasir/canvas-geometry.js && node --check rune/opencode-kvasir/tools.js && node --check rune/opencode-kvasir/storage.js && node --check rune/opencode-kvasir/db-view.js && node --check rune/opencode-kvasir/screenshot.js && node --check server/index.mjs && node --check bin/install.js",
+    "check": "node --check rune/opencode-kvasir/bridge.js && node --check rune/opencode-kvasir/init.js && node --check rune/opencode-kvasir/canvas.js && node --check rune/opencode-kvasir/canvas-tools.js && node --check rune/opencode-kvasir/canvas-geometry.js && node --check rune/opencode-kvasir/tools.js && node --check rune/opencode-kvasir/storage.js && node --check rune/opencode-kvasir/db-view.js && node --check rune/opencode-kvasir/screenshot.js && node --check server/index.mjs && node --check bin/install.js",
     "prepublishOnly": "npm run check && npm test",
     "install-rune": "node bin/install.js"
   },

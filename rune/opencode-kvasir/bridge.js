@@ -1,7 +1,8 @@
-const SIDECAR_DIR = (typeof process !== "undefined" && process.env && process.env.NOTES_SIDECAR_DIR)
-    || "C:\\repos\\opencode-notes\\sidecar";
-const BUN_EXE = (typeof process !== "undefined" && process.env && process.env.NOTES_BUN)
-    || "C:\\Users\\NAEug\\AppData\\Roaming\\npm\\node_modules\\bun\\bin\\bun.exe";
+const installed = require("./runtime-paths");
+const env = (typeof process !== "undefined" && process.env) || {};
+const SIDECAR_DIR = env.NOTES_SIDECAR_DIR || installed.sidecar ||
+    (typeof __dirname !== "undefined" ? __dirname + "/../../sidecar" : "");
+const BUN_EXE = env.NOTES_BUN || installed.bun || "bun";
 
 const clients = typeof WeakMap !== "undefined" ? new WeakMap() : null;
 
@@ -77,12 +78,13 @@ function createSidecarClient(ctx) {
     function start() {
         if (disposed) throw new Error("Sidecar client is disposed.");
         if (handle && handle.Running()) return;
+        if (!SIDECAR_DIR) throw new Error("Install Kvasir with its sidecar before opening the Vault.");
         buffer = "";
         let spawned;
         try {
             spawned = Process.Spawn({
                 program: BUN_EXE,
-                args: [SIDECAR_DIR + "\\src\\index.ts"],
+                args: [SIDECAR_DIR + "/src/index.ts"],
                 cwd: SIDECAR_DIR,
                 keepStdin: true,
             });
