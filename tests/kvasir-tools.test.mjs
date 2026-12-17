@@ -379,6 +379,9 @@ try {
         assert.equal(settings.Get().embeddingProvider, "openrouter");
         assert.ok(!JSON.stringify(settings.Get()).includes("test-key"));
         opened = null;
+        await storage.applyStorage(remote);
+        assert.equal(opened.apiKey, "test-key");
+        opened = null;
         await storage.start();
         assert.equal(opened.apiKey, "test-key");
         await storage.applyStorage({ vaultPath, embeddingProvider: "local" });

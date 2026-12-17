@@ -5912,7 +5912,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     const storageVaultEditor = ctx.CreateEditor();
     const storageTasksEditor = ctx.CreateEditor();
     const storageIndexEditor = ctx.CreateEditor();
-    const routerKeyEditor = ctx.CreateEditor();
+    let pendingRouterKey = "";
     let showUnbound = false;
     let storageDraft = null;
     let storageDraftTouched = false;
@@ -6080,8 +6080,8 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
                 tasksPath: checked.paths.tasksRelative ? null : checked.paths.tasksPath,
                 indexPath: checked.paths.indexSetting,
                 embeddingProvider: candidate.embeddingProvider,
-            }, { create: true, openRouterKey: candidate.embeddingProvider === "openrouter" ? routerKeyEditor.Text().trim() : "" });
-            routerKeyEditor.SetText("");
+            }, { create: true, openRouterKey: candidate.embeddingProvider === "openrouter" ? pendingRouterKey : "" });
+            pendingRouterKey = "";
             dbOverview = null;
             if (view === "db") loadDbOverview();
             storageDraft = null;
@@ -6100,7 +6100,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     }
 
     function cancelStorageDraft() {
-        routerKeyEditor.SetText("");
+        pendingRouterKey = "";
         storageDraft = null;
         storageDraftTouched = false;
         storageCheckResult = null;
@@ -6207,27 +6207,25 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
                     options: [{ value: "local", label: "Local" }, { value: "openrouter", label: "OpenRouter" }],
                     onChange: event => {
                         draft.embeddingProvider = event.value;
-                        routerKeyEditor.SetText("");
+                        pendingRouterKey = "";
                         resetCheck();
                     },
                 })),
                 remote && ui.col({ w: "full", gap: 8, pad: 12 }, [
                     line("Indexing sends eligible notes, tasks and source passages to OpenRouter. Search sends queries. Usage may incur charges. The index stays on this device."),
                     actions([
-                        ui.field({ key: "router-key", editor: routerKeyEditor, secure: true, disabled: busy,
-                            grow: 1, minW: 160, label: "OpenRouter API key", placeholder: "OpenRouter API key" }),
-                        button("Enter key…", async () => {
+                        button(pendingRouterKey ? "Replace pending key…" : "Enter API key…", async () => {
                             const key = await Dialog.PromptAsync({
                                 title: "OpenRouter API key", secret: true, placeholder: "Paste your API key",
                                 body: "Choose Apply changes in settings to verify and save the key.",
                                 confirmLabel: "Use key",
                             });
                             if (key == null || storageDraft !== draft || draft.embeddingProvider !== "openrouter") return;
-                            routerKeyEditor.SetText(key.trim());
+                            pendingRouterKey = key.trim();
                             resetCheck();
                         }, { disabled: busy, variant: "neutral" }),
                     ]),
-                    line("Stored in the system keychain. Leave blank to reuse the saved key. Apply tests the key. Use DB → Sync to index the selected project."),
+                    line("Stored in the system keychain. Apply changes verifies the new key or reuses the saved key. Use DB → Sync to index the selected project."),
                 ]),
             ]),
             actions([
@@ -6257,7 +6255,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
             { id: "embedding-provider", title: "Embedding provider", keywords: "OpenRouter API key Qwen3-Embedding-8B EmbeddingGemma" },
         ],
         render: (appView) => appView.Memo("notes-settings", [
-            toolsEnabled.Version(), storageTick.Version(), routerKeyEditor.Version(),
+            toolsEnabled.Version(), storageTick.Version(),
             storageVaultEditor.Version(), storageTasksEditor.Version(), storageIndexEditor.Version(),
         ].join(":"), renderStorageSettings),
     });
