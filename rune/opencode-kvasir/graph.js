@@ -442,6 +442,13 @@ function attractGroups(nodes, strength, alpha) {
     }
 }
 
+function graphCluster(note) {
+    const match = /^(.+?)(?: · (Публичная|Приватная) —| — карта (публичной|приватной) документации$)/i.exec(note?.title || "");
+    if (!match) return null;
+    const isPublic = (match[2] || match[3]).toLowerCase().startsWith("публичн");
+    return { id: "docs:" + match[1] + (isPublic ? ":public" : ":private"), color: isPublic ? "status-info" : "status-success" };
+}
+
 function graphPosition(layout, id) {
     const position = layout && typeof layout === "object" ? layout[id] : null;
     return Number.isFinite(position?.x) && Number.isFinite(position?.y)
@@ -461,6 +468,6 @@ function graphNodeRadius(degree, size, perLink, zoom = 1, missing = false) {
 }
 
 module.exports = {
-    linkId, parseGraph, repel, attractGroups, graphPosition, graphPositions, graphNodeRadius, resolveWiki, resolveWikiWithLookup, resolveMarkdownTarget,
+    linkId, parseGraph, repel, attractGroups, graphCluster, graphPosition, graphPositions, graphNodeRadius, resolveWiki, resolveWikiWithLookup, resolveMarkdownTarget,
     noteAliasesOf, maskCode, collectLinks, linkifyNotes, normalizeTitleKey, linkLookup,
 };

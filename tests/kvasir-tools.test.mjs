@@ -11,7 +11,7 @@ assert.ok(icons.filter(name => name.endsWith(".svg")).length <= 64, "Rune loads 
 const { registerKvasirTools } = require("../rune/opencode-kvasir/tools.js");
 const { kanbanNumbers, cardFields, kanbanWidth, cardIndexAt, columnsOf, fieldsOf, initialNotes, initialStorageSettings, inScope, nextOrder, normProject, noteColumn, noteParts, notePreview, noteTemplate, projectFolders, setNoteProp } = require("../rune/opencode-kvasir/model.js");
 
-const { parseGraph, repel, attractGroups, graphPosition, graphPositions, graphNodeRadius } = require("../rune/opencode-kvasir/graph.js");
+const { parseGraph, repel, attractGroups, graphCluster, graphPosition, graphPositions, graphNodeRadius } = require("../rune/opencode-kvasir/graph.js");
 const docs = [
     { id: "a", title: "Alpha", body: "[[Beta]] [[Beta]] notes:%zz [[Missing]]" },
     { id: "b", title: "Beta", body: "[[Alpha]]" },
@@ -89,6 +89,16 @@ assert.equal(groupedNodes[2].vx, 0);
 assert.equal(groupedNodes[3].vx, 0);
 assert.equal(groupedNodes[4].vx, 0);
 assert.equal(groupedNodes[5].vx, 5);
+const cluster = title => graphCluster({ title });
+const external = cluster("Demo · Публичная — Обзор");
+const internal = cluster("Demo · Приватная — Обзор");
+assert.equal(external.color, "status-info");
+assert.equal(internal.color, "status-success");
+assert.notEqual(external.id, internal.id);
+assert.deepEqual(cluster("Demo — карта публичной документации"), external);
+assert.deepEqual(cluster("Demo — карта приватной документации"), internal);
+assert.notEqual(cluster("Other · Публичная — Обзор").id, external.id);
+assert.equal(cluster("Demo — обзор"), null);
 assert.deepEqual(graphPosition({ a: { x: 12.5, y: -8 } }, "a"), { x: 12.5, y: -8 });
 assert.equal(graphPosition({ a: { x: "12", y: -8 } }, "a"), null);
 assert.deepEqual(graphPositions([

@@ -9,7 +9,7 @@ const { createNotesStorage, readTtl } = require("./storage");
 const { createCanvas, canvasIdentity } = require("./canvas");
 const { screenshot } = require("./screenshot");
 const createDbView = require("./db-view");
-const { linkId, parseGraph, repel, attractGroups, graphPosition, graphPositions, graphNodeRadius, resolveWiki, collectLinks, linkifyNotes } = require("./graph");
+const { linkId, parseGraph, repel, attractGroups, graphCluster, graphPosition, graphPositions, graphNodeRadius, resolveWiki, collectLinks, linkifyNotes } = require("./graph");
 
 const button = (text, onPress, props) => ui.button({ text, onPress, size: "small", ...props });
 const weak = (text) => ui.text(text, { size: 12, color: "text-weak" });
@@ -4952,9 +4952,12 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     }
 
     function graphGroupFor(note, groups = graphGroupsOf()) {
-        if (!note || !groups.length) return null;
-        const haystack = noteHaystack(note);
-        return groups.find((item) => item.query && haystack.includes(String(item.query).toLowerCase())) || null;
+        if (groups.length) {
+            const haystack = noteHaystack(note);
+            const group = groups.find((item) => item.query && haystack.includes(String(item.query).toLowerCase()));
+            if (group) return group;
+        }
+        return graphCluster(note);
     }
 
     function stepGraphGravity(delta) {
