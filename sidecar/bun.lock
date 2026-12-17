@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "opencode-notes-sidecar",
+      "name": "opencode-kvasir-sidecar",
       "dependencies": {
         "@huggingface/transformers": "^4.3.2",
         "@lancedb/lancedb": "^0.42.1",

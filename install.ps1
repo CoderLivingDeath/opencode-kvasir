@@ -9,14 +9,16 @@ New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 try {
     $headers = @{ 'User-Agent' = 'kvasir-installer' }
     $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers
-    $asset = $release.assets | Where-Object { $_.name -like 'opencode-notes-*.zip' } | Select-Object -First 1
-    if (-not $asset) { throw "The latest release has no opencode-notes ZIP asset." }
+    $asset = $release.assets | Where-Object { $_.name -like 'opencode-kvasir-*.zip' } | Select-Object -First 1
+    if (-not $asset) { $asset = $release.assets | Where-Object { $_.name -like 'opencode-notes-*.zip' } | Select-Object -First 1 }
+    if (-not $asset) { throw "The latest release has no Kvasir ZIP asset." }
 
     $zip = Join-Path $tmp $asset.name
     Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
     $pkg = Join-Path $tmp 'pkg'
     Expand-Archive -LiteralPath $zip -DestinationPath $pkg -Force
-    $source = Join-Path $pkg 'opencode-notes'
+    $source = Join-Path $pkg 'opencode-kvasir'
+    if (-not (Test-Path $source)) { $source = Join-Path $pkg 'opencode-notes' }
     if (-not (Test-Path (Join-Path $source 'plugin.toml'))) { throw "The release archive is missing plugin.toml." }
 
     $dest = Join-Path $env:APPDATA 'rune-opencode\plugins\opencode-notes'
@@ -25,6 +27,12 @@ try {
         $backup = Join-Path $backupRoot ('plugin-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
         New-Item -ItemType Directory -Path $backup -Force | Out-Null
         Copy-Item -Path (Join-Path $dest '*') -Destination $backup -Recurse -Force
+        # Retired icons still count toward Rune's 64-icon limit.
+        if (Test-Path (Join-Path $source 'icons')) {
+            Get-ChildItem -Path (Join-Path $dest 'icons\*.svg') -File -ErrorAction SilentlyContinue |
+                Where-Object { -not (Test-Path (Join-Path $source "icons\$($_.Name)")) } |
+                Remove-Item -Force
+        }
     }
     New-Item -ItemType Directory -Path $dest -Force | Out-Null
     Copy-Item -Path (Join-Path $source '*') -Destination $dest -Recurse -Force

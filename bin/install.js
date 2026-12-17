@@ -7,7 +7,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 
 const root = path.resolve(__dirname, "..");
-const source = path.join(root, "rune", "opencode-notes");
+const source = path.join(root, "rune", "opencode-kvasir");
 const sidecarSource = path.join(root, "sidecar");
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has("--dry-run");

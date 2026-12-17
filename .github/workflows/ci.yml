@@ -1,0 +1,28 @@
+name: CI
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      NOTES_EMBED_FAKE: "1"
+      KVASIR_EMBED_PROVIDER: local
+      NOTES_SIDECAR_DIR: ${{ github.workspace }}\sidecar
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: '"NOTES_BUN=$((Get-Command bun.exe).Source)" >> $env:GITHUB_ENV'
+      - run: bun install --frozen-lockfile
+        working-directory: sidecar
+      - run: npm run check
+      - run: npm test
+      - run: bun test
+        working-directory: sidecar
+      - run: npm pack --dry-run

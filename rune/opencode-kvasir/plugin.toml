@@ -1,0 +1,16 @@
+id = "opencode-notes"
+name = "Kvasir"
+version = "0.2.1"
+contract = "1.15"
+description = "Kvasir: notes, tasks, sources, graph and canvas that the agent can read and edit."
+license = "MIT"
+capabilities = ["process", "network", "server-write", "secrets"]
+
+[[stores]]
+name = "storage-settings"
+
+[[stores]]
+name = "graph-layouts"
+
+[[stores]]
+name = "task-numbers"

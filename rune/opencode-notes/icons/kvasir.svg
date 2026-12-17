@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-  <title>Чаша Квасира</title>
-  <path d="M4 9h16c0 5.2-3.6 9-8 9s-8-3.8-8-9Z"/>
-  <ellipse cx="12" cy="9" rx="8" ry="2.4"/>
-  <ellipse cx="12" cy="9" rx="6.4" ry="1.5"/>
-  <path d="M6.3 9.1c1.8-.9 9.6-.9 11.4 0-1.8 1.3-9.6 1.3-11.4 0Z"/>
-  <path d="M7.4 12.3c.4 1.6 1.2 3 2.4 4.1"/>
-</svg>

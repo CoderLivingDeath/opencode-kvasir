@@ -24,11 +24,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 Перезапусти Rune и включи **Kvasir** в Settings → Extensions → Plugins.
 
-Вручную: скопируй содержимое `rune/opencode-notes/` в:
+Вручную: скопируй содержимое `rune/opencode-kvasir/` в:
 
 - Windows: `%APPDATA%\rune-opencode\plugins\opencode-notes\`
 - macOS: `~/Library/Application Support/rune-opencode/plugins/opencode-notes/`
 - Linux: `${XDG_DATA_HOME:-$HOME/.local/share}/rune-opencode/plugins/opencode-notes/`
+
+### Серверная часть OpenCode
+
+Пакет также содержит серверный плагин OpenCode (`server/index.mjs`): инструменты `kvasir.*` работают в серверных сессиях без окна Rune. Добавь плагин в `opencode.json`:
+
+```json
+{
+  "plugins": ["opencode-kvasir"]
+}
+```
+
+Для локальной папки можно указать путь: `"C:/repos/opencode-kvasir"`. Vault по умолчанию — `~/Documents/Rune Notes`; переопределяется переменной `NOTES_VAULT` или опцией `{ "package": "opencode-kvasir", "options": { "vaultPath": "D:/Notes" } }`.
 
 ## Что внутри
 
@@ -39,7 +51,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 - **Graph** — связи из wiki-ссылок и Markdown-ссылок.
 - **DB** — состояние LanceDB и переиндексация.
 
-Кнопка с чашей в верхней панели открывает и закрывает Kvasir. Команды: **Kvasir: Open notes**, **Kvasir: Screenshot window**, `/notes`, `/screenshot`.
+Кнопка с чашей в верхней панели открывает и закрывает Kvasir. Команды: **Kvasir: Open**, **Kvasir: Screenshot window**, `/kvasir`, `/screenshot`.
 
 ## Canvas
 
@@ -54,22 +66,31 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 - «Вставить фигуру» разрывает стрелку на две и вставляет фигуру между ними.
 - Kanban на холсте — это тот же Kanban, без отдельной копии задач.
 
+## Навыки агента
+
+Скопируй папки из `skills/` в `~/.config/opencode/skills/`. В OpenCode появятся четыре навыка:
+
+- `opencode-kvasir-notes` — заметки, папки и привязка источников.
+- `opencode-kvasir-board` — задачи, поля, колонки и Canvas.
+- `opencode-kvasir-db` — проверка индекса и индексация источников.
+- `opencode-kvasir-search` — поиск по тексту и смыслу, проверка найденных фактов.
+
 ## Инструменты агента
 
-Все инструменты начинаются с `notes_` и работают в области проекта или Global.
+В Rune — `kvasir_list`, `kvasir_get` и другие `kvasir_*`. В терминале — `kvasir.list`, `kvasir.get` и другие команды `kvasir`. Привязки проектов общие для обоих клиентов на этом компьютере.
 
 | Группа | Что делает |
 | --- | --- |
-| `notes_list`, `notes_get` | Список и полный Markdown заметки. |
-| `notes_create`, `notes_update`, `notes_append`, `notes_remove` | Создание, правка, дополнение и удаление. |
-| `notes_move`, `notes_set_property` | Колонка Kanban и свойства задачи. |
-| `notes_folders*`, `notes_columns*`, `notes_fields*` | Папки, колонки и поля. |
-| `notes_sources`, `notes_add_source`, `notes_read_source`, `notes_source_update`, `notes_remove_source` | Источники URL и файлов. |
-| `notes_source_index*` | Ручные фрагменты источника. |
-| `notes_semantic_search`, `notes_index_status`, `notes_reindex` | Поиск и индекс LanceDB. |
-| `notes_canvas_get`, `notes_canvas_text`, `notes_canvas_links` | Чтение объектов, текста и связей Canvas. |
-| `notes_canvas_edit` | Пакет `create` / `update` / `remove` с проверкой `expected_revision`. |
-| `notes_screenshot` | PNG окна Rune в `%TEMP%\opencode\Rune`. |
+| `kvasir_list`, `kvasir_get` | Список и полный Markdown заметки. |
+| `kvasir_create`, `kvasir_update`, `kvasir_append`, `kvasir_remove` | Создание, правка, дополнение и удаление. |
+| `kvasir_move`, `kvasir_set_property` | Колонка Kanban и свойства задачи. |
+| `kvasir_folders*`, `kvasir_columns*`, `kvasir_fields*` | Папки, колонки и поля. |
+| `kvasir_sources`, `kvasir_add_source`, `kvasir_read_source`, `kvasir_source_update`, `kvasir_remove_source` | Источники URL и файлов. |
+| `kvasir_source_index*` | Ручные фрагменты источника. |
+| `kvasir_semantic_search`, `kvasir_index_status`, `kvasir_reindex` | Поиск и индекс LanceDB. |
+| `kvasir_canvas_get`, `kvasir_canvas_text`, `kvasir_canvas_links` | Чтение объектов, текста и связей Canvas. |
+| `kvasir_canvas_edit` | Пакет `create` / `update` / `remove` с проверкой `expected_revision`. |
+| `kvasir_screenshot` | PNG окна Rune в `%TEMP%\opencode\Rune`. |
 
 Действия агента подсвечиваются на 8 секунд. Изменение Canvas отменяется через `Ctrl+Z`.
 
@@ -93,6 +114,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 - Внешние правки из Obsidian подхватываются при сканировании.
 - Перед записью проверяется хеш файла; при конфликте ничего не затирается молча.
 
+## Эмбеддинги
+
+В **Settings → Kvasir → Embeddings** по умолчанию выбран **Local** (EmbeddingGemma 300M).
+Для **OpenRouter** используется только `qwen/qwen3-embedding-8b`. Введи API-ключ и нажми **Apply changes**. Rune проверит ключ на тестовой строке и сохранит его в системном хранилище секретов.
+
+OpenRouter получает текст заметок и задач, индексируемые фрагменты источников и поисковые запросы. Запросы могут быть платными. Индексы обеих моделей хранятся отдельно на этом компьютере. Чтобы вернуться к локальной модели, выбери **Local** и примени изменения.
+
+В **DB** выбери проект или Global. **Sync** обновляет изменённые записи, **Verify** сверяет индекс v2 с Vault, **Rebuild** пересобирает его с повторным использованием векторов, **Regenerate** вычисляет все векторы заново. Для перехода с v1 на v2 подтверди создание отдельного индекса. После редактирования запускай **Sync** вручную.
+
+В YAML-свойствах заметки `index: false` исключает её из индексации, а `sensitive: true` или `embedding: local` исключают её из облачной индексации. Для локального поиска по таким заметкам выбери Local и запусти Sync.
+
+Серверный плагин в терминале настраивается отдельно: `KVASIR_EMBED_PROVIDER=openrouter` и `OPENROUTER_API_KEY` в окружении сервера. Без явного выбора провайдера поиск локальный.
+
 ## Сайдкар
 
 Сайдкар — отдельный Bun-процесс в `sidecar/`. Он считает эмбеддинги и держит LanceDB.
@@ -108,7 +142,8 @@ bun install
 
 ```powershell
 node tests/canvas.test.mjs
-node tests/notes-tools.test.mjs
+node tests/kvasir-tools.test.mjs
+node tests/server.test.mjs
 cd sidecar
 bun test
 ```

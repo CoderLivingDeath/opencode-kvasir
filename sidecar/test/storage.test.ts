@@ -1,7 +1,9 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
+const model = createRequire(import.meta.url)("../../rune/opencode-kvasir/model.js");
 import * as S from "../src/storage";
 
 const temps: string[] = [];
@@ -24,7 +26,58 @@ function cleanup() {
         try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
     }
 }
-afterAll(cleanup);
+const localData = process.env.LOCALAPPDATA;
+process.env.LOCALAPPDATA = temp();
+afterAll(() => {
+    if (localData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = localData;
+    cleanup();
+});
+
+test("vault writes require ownership, even for an old lock", async () => {
+    const vault = temp();
+    let writes = 0;
+    const write = () => S.withVaultLock(vault, () => ++writes);
+    const mkdir = fs.mkdirSync;
+    const mock = spyOn(fs, "mkdirSync").mockImplementation((p, opts) => {
+        if (String(p).endsWith(".lock")) throw Object.assign(new Error("denied"), { code: "EACCES" });
+        return mkdir(p, opts);
+    });
+    try {
+        await expect(write()).rejects.toThrow("denied");
+    } finally { mock.mockRestore(); }
+    const lock = path.join(vault, ".rune-vault", ".lock");
+    fs.mkdirSync(lock);
+    fs.utimesSync(lock, 1, 1);
+    const pending = write();
+    await new Promise(resolve => setTimeout(resolve, 75));
+    expect(writes).toBe(0);
+    fs.rmdirSync(lock);
+    expect(await pending).toBe(1);
+});
+
+test("two clients reuse project bindings and stale settings cannot undo a rebind", async () => {
+    const base = temp();
+    const params = { vaultPath: path.join(base, "Vault"), indexPath: path.join(base, "Index") };
+    const { vaultId } = open(params);
+    const project = { name: "App", createFolder: true };
+    const { projectId } = await S.projectSave({ vaultId, project });
+    const first = path.join(base, "app");
+    const second = path.join(base, "other");
+    const projectBindings = { [projectId]: first };
+    S.closeVault({ vaultId });
+    open({ ...params, projectBindings });
+    S.closeVault({ vaultId });
+    const server = open({ ...params, projectBindings: {} });
+    expect(server.data.projectList[0].path).toBe(first);
+    const reused = await S.projectSave({ vaultId, project, bindingPath: first });
+    expect(reused.projectId).toBe(projectId);
+    expect(reused.projects).toHaveLength(1);
+    await S.updateBindings({ vaultId, projectBindings: { [projectId]: second } });
+    S.closeVault({ vaultId });
+    expect(open({ ...params, projectBindings }).data.projectList[0].path).toBe(second);
+});
+
 
 test("checkStorage validates roots, conflicts, and never creates folders", () => {
     const base = temp();
@@ -450,4 +503,9 @@ test("local draft journal saves, lists and clears drafts without touching the va
     } finally {
         if (prev === undefined) delete process.env.NOTES_DRAFTS_FILE; else process.env.NOTES_DRAFTS_FILE = prev;
     }
+});
+
+test("board defaults stay in sync between client and server", () => {
+    expect(S.defaultBoard().columns).toEqual(model.defaultColumns());
+    expect(S.defaultFields()).toEqual(model.defaultFields());
 });

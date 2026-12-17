@@ -30,9 +30,14 @@
   "bin": {
     "opencode-kvasir": "bin/install.js"
   },
+  "exports": {
+    ".": "./server/index.mjs"
+  },
   "files": [
     "bin",
-    "rune/opencode-notes",
+    "rune/opencode-kvasir",
+    "server",
+    "skills",
     "sidecar/src",
     "sidecar/package.json",
     "sidecar/bun.lock",
@@ -41,8 +46,8 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node tests/canvas.test.mjs && node tests/notes-tools.test.mjs",
-    "check": "node --check rune/opencode-notes/init.js && node --check rune/opencode-notes/canvas.js && node --check rune/opencode-notes/canvas-tools.js && node --check rune/opencode-notes/canvas-geometry.js && node --check rune/opencode-notes/tools.js && node --check rune/opencode-notes/screenshot.js && node --check bin/install.js",
+    "test": "node tests/db-view.test.mjs && node tests/canvas.test.mjs && node tests/kvasir-tools.test.mjs && node tests/server.test.mjs",
+    "check": "node --check rune/opencode-kvasir/init.js && node --check rune/opencode-kvasir/canvas.js && node --check rune/opencode-kvasir/canvas-tools.js && node --check rune/opencode-kvasir/canvas-geometry.js && node --check rune/opencode-kvasir/tools.js && node --check rune/opencode-kvasir/storage.js && node --check rune/opencode-kvasir/db-view.js && node --check rune/opencode-kvasir/screenshot.js && node --check server/index.mjs && node --check bin/install.js",
     "prepublishOnly": "npm run check && npm test",
     "install-rune": "node bin/install.js"
   },

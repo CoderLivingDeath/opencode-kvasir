@@ -1,5 +1,5 @@
 {
-  "name": "opencode-notes-sidecar",
+  "name": "opencode-kvasir-sidecar",
   "private": true,
   "type": "module",
   "scripts": {

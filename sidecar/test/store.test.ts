@@ -203,3 +203,35 @@ test("vault index isolation and rebuild after deleting index folder", async () =
         try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
     }
 }, 30000);
+
+test("status for one scope and text fallback when embedding is slow", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "notes-index-scope-"));
+    try {
+        setIndexConfig({ rootDir: root, vaultId: "scope-check" });
+        const project = "C:\\scope-check";
+        await syncNotes([
+            { id: "g", title: "Global", body: "alpha text", project: null, updatedAt: 1 },
+            { id: "p", title: "Project", body: "beta text", project, updatedAt: 1 },
+        ]);
+        const all = await status();
+        expect(all.notes).toBe(2);
+        const one = await status({ scope_key: project });
+        expect(one.notes).toBe(1);
+        expect(one.rows).toBe(1);
+        expect((await searchNotes({ query: "beta text", scope_keys: [project] })).results[0].note_id).toBe("p");
+        process.env.NOTES_EMBED_FAKE_DELAY_MS = "250";
+        process.env.NOTES_SEARCH_EMBED_TIMEOUT_MS = "40";
+        const started = Date.now();
+        const textOnly = await searchNotes({ query: "beta text", scope_keys: [project] });
+        const elapsed = Date.now() - started;
+        expect(textOnly.results.some((row: any) => row.note_id === "p" || row.note_id === "g")).toBe(true);
+        expect(textOnly.partial).toBe(true);
+        expect(elapsed).toBeLessThan(200);
+    } finally {
+        delete process.env.NOTES_EMBED_FAKE_DELAY_MS;
+        delete process.env.NOTES_SEARCH_EMBED_TIMEOUT_MS;
+        setIndexConfig(null);
+        await closeIndexConnections();
+        try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+    }
+}, 30000);

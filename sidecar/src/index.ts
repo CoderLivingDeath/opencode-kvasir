@@ -1,8 +1,10 @@
+import { modelInfo, configureEmbeddings, openRouterVectors, QWEN } from "./embed";
 import readline from "node:readline";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { overview, reindexNotes, searchNotes, status, syncNotes, setIndexConfig, getIndexConfig } from "./store";
+import { withIndexLock } from "./index-lock";
+import { dbDir, overview, reindexNotes, searchNotes, status, syncNotes, verifyNotes, setIndexConfig, getIndexConfig } from "./store";
 import type { NotePayload } from "./chunk";
 import {
     boardSave, checkStorage, closeVault, folderSave, graphSave, noteMove, noteSave, openVault, projectSave,
@@ -30,14 +32,49 @@ function write(message: any) {
 }
 
 async function dispatch(method: string, params: any) {
-    if (method === "status") return status();
-    if (method === "sync") return syncNotes(params?.notes || [], params?.force === true, params);
-    if (method === "reindex") return reindexNotes(params?.notes || []);
+    // Reject a queued snapshot or query from the previous Vault/provider after a switch.
+    if (params?.target && (params.target.vaultId !== getIndexConfig()?.vaultId ||
+        (params.target.provider === "openrouter") !== (modelInfo().model === QWEN))) {
+        throw new Error("Search settings changed. Retry after the Vault connects.");
+    }
+    if (method === "status") return status(params || {});
+    if (method === "verify") return verifyNotes(params?.notes || [], params?.scopeKeys || (params?.scopeKey ? [params.scopeKey] : undefined));
+    if (method === "sync" || method === "reindex" || method === "rebuild" || method === "regenerate") {
+        const progress = (state: object) => write({ event: "index.progress", ...state });
+        progress({ waiting: true });
+        try {
+            if (method === "regenerate" && params?.confirmCost !== true) throw new Error("Confirm full embedding regeneration before continuing.");
+            const scopeKeys = params?.scopeKeys || (params?.scopeKey ? [params.scopeKey] : undefined);
+            const targetScopes = scopeKeys || [...new Set((params?.notes || []).map((note: any) => note?.project || "global"))];
+            if ((params?.notes || []).some((note: any) => note?.indexAllowed !== false && !(note?.localOnly === true && modelInfo().model === QWEN))) {
+                for (const scopeKey of targetScopes) {
+                    const current = await status({ scope_key: scopeKey });
+                    if (current.indexVersion === 1 && current.hasTable && params?.allowLegacyUpgrade !== true) {
+                        throw new Error("A v1 index is available read-only. Confirm creating a separate v2 index before embedding this scope.");
+                    }
+                }
+            }
+            return await withIndexLock(dbDir(), () => method === "reindex" || method === "rebuild" || method === "regenerate"
+                ? reindexNotes(params?.notes || [], progress, { scopeKeys, forceEmbeddings: method === "regenerate" })
+                : syncNotes(params?.notes || [], params?.force === true, { ...params, scopeKeys, progress }));
+        } finally {
+            progress({ finished: true });
+        }
+    }
     if (method === "search") return searchNotes(params || {});
     if (method === "overview") return overview(params || {});
     if (method === "storage.defaults") return storageDefaults();
     if (method === "storage.check") return checkStorage(params || {});
-    if (method === "storage.open") return openVault(params || {});
+    if (method === "embeddings.check") {
+        await openRouterVectors(["Kvasir connection check"], params?.apiKey || "");
+        return { model: QWEN };
+    }
+    if (method === "storage.open") {
+        const { embeddingProvider, apiKey, ...vault } = params || {};
+        const result = openVault(vault);
+        configureEmbeddings(embeddingProvider === "openrouter" ? apiKey || "" : null);
+        return result;
+    }
     if (method === "storage.close") return closeVault(params || {});
     if (method === "storage.status") return storageStatus(params || {});
     if (method === "storage.changes") return storageChanges(params || {});
@@ -67,21 +104,24 @@ async function dispatch(method: string, params: any) {
         }
         return { configured: getIndexConfig() || null };
     }
-    if (method === "ping") return { ok: true, model: status ? "ready" : "ready" };
+    if (method === "ping") return { ok: true, model: "ready" };
     throw new Error("Unknown method: " + method);
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-// One writer; reads can use committed chunks while the next note embeds.
+// Vault and index writes are independent until an operation changes their target.
 let writer = Promise.resolve();
+let indexWriter = Promise.resolve();
+let barrier = Promise.resolve();
+const switches = new Set(["storage.open", "storage.close", "index.configure"]);
 const reads = new Set<Promise<void>>();
 let indexing = 0;
 
 const mutatingMethods = new Set([
-    "sync", "reindex", "storage.open", "storage.close", "storage.trash", "storage.restore", "storage.bindings",
+    "storage.trash", "storage.restore", "storage.bindings",
     "note.save", "note.move", "task.save", "task.link", "board.save", "source.save", "source.remove",
     "folder.save", "folder.remove", "graph.save", "project.save",
-    "index.configure", "draft.save", "draft.clear",
+    "draft.save", "draft.clear",
 ]);
 
 rl.on("line", (line) => {
@@ -94,9 +134,14 @@ rl.on("line", (line) => {
         return;
     }
     const { id, method, params } = request || {};
-    const mutating = mutatingMethods.has(method);
+    const received = Date.now();
+    const indexJob = method === "sync" || method === "reindex" || method === "rebuild" || method === "regenerate";
     async function respond() {
         try {
+            // A timed-out Apply must not enable remote indexing later.
+            if (method === "storage.open" && Date.now() - received > 110000) {
+                throw new Error("Index busy. Retry when indexing finishes.");
+            }
             const result = await dispatch(method, params);
             const extra = result && typeof result === "object" && !Array.isArray(result) ? { ...result, indexing: indexing > 0 } : { result };
             write({ id, result: extra });
@@ -106,27 +151,32 @@ rl.on("line", (line) => {
             write(payload);
         }
     }
-    if (mutating) {
+    if (switches.has(method)) {
+        barrier = Promise.all([writer, indexWriter, ...reads]).then(respond);
+        writer = indexWriter = barrier;
+    } else if (indexJob) {
         indexing++;
-        writer = writer.then(respond).finally(() => { indexing--; });
+        indexWriter = indexWriter.then(respond).finally(() => { indexing--; });
+    } else if (mutatingMethods.has(method)) {
+        writer = writer.then(respond);
     } else {
-        const read = respond();
+        const read = barrier.then(respond);
         reads.add(read);
         read.finally(() => reads.delete(read));
     }
 });
 
 rl.on("close", () => {
-    Promise.all([writer, ...reads]).then(() => process.exit(0));
+    Promise.all([writer, indexWriter, ...reads]).then(() => process.exit(0));
 });
 
 process.on("uncaughtException", (error) => {
     log("uncaught", String(error?.stack || error));
-    console.error("notes-sidecar uncaught:", error);
+    console.error("kvasir-sidecar uncaught:", error);
 });
 process.on("unhandledRejection", (error) => {
     log("unhandled", String(error?.stack || error));
-    console.error("notes-sidecar unhandled:", error);
+    console.error("kvasir-sidecar unhandled:", error);
 });
 
 export type { NotePayload };
