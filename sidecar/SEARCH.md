@@ -41,15 +41,3 @@ The fixed 30-query set was measured before and after the search changes, with re
 The post-change fake run is worse on this bag-of-words embedding fixture and slower (extra local candidate-vector reads for semantic dedupe). These figures were recorded, not tuned against. Fake vectors are not a proxy for Qwen semantic quality; confirm the ranking change on the real index before adopting it.
 
 Ablation on the same temporary fixture isolated the quality change: restoring equal vector/FTS RRF weights returned Hit@5/MRR/nDCG to `0.900/0.806/0.852`; changing only the candidate limit from 35 back to 30 kept the lower `0.867/0.787/0.837`; disabling the exact-identifier boost also kept those lower scores. Thus the regression comes from the increased vector-vs-FTS weights, not candidate loss, deduplication, or the identifier boost. Deduplication has no eligible same-scope duplicates in this fixture. Literal identifier queries (`daily-report Grafana`, `nodes offline`, `bandwidth-stats/nodes`, `shop-exporter`, `docker-compose.yaml`) stayed rank 1 in both current and baseline-like runs; the boost did not measurably change them. All ablation edits were reverted; production weights remain unchanged.
-
-## Read-only Limbus check
-
-The supplied real baseline is the comparison reference. After the updated Sidecar is loaded, run the existing read-only `kvasir_semantic_search` tool for each query with `scope:"project"`, the absolute Limbus project directory, and `k:6`; record only ranked note/source IDs and titles. Do not call Sync/Rebuild/Regenerate or inspect credentials. Run `kvasir_index_status` before/after to confirm the index did not change. Repeat with local reranking disabled and enabled only if the local model server is already configured.
-
-1. `Как напомнить клиенту, что скоро закончится оплаченный период доступа?` — baseline had two duplicate passages about a non-paying client; the automatic-notification section was absent.
-2. `Где смотреть выручку, количество активных подписчиков и расход трафика по серверам?` — baseline `daily-report` was rank 3.
-3. `Как устроен проект, из каких основных частей он состоит и как они взаимодействуют?` — baseline project structure was vector rank 1 but fusion rank 6; license passages occupied ranks 1–2.
-4. `Какой сервис передаёт показатели магазина в Prometheus?` — baseline `shop-exporter` was rank 1.
-5. `Как ограничена видимость данных клиентов у партнерских ботов?` — baseline correct result was rank 1 and a copy rank 2.
-
-This session did not run that post-change check: Rune install/restart and real-index writes were explicitly out of scope, and the running plugin cannot load these source changes until deployment. The user-provided real baseline remains the only real-index measurement here. The supplied chunk profile (961 automatic chunks, 555 under 100 tokens; median 87; 905 with headings; 826 manual) was not reread or reindexed. To measure the new chunk counts, first take an approved read-only sample/profile, then explicitly Sync/Rebuild; this can embed newly grouped text and may incur provider charges.

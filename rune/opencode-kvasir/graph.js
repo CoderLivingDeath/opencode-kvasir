@@ -442,17 +442,6 @@ function attractGroups(nodes, strength, alpha) {
     }
 }
 
-function graphCluster(note) {
-    const title = String(note?.title || "");
-    if (title.startsWith("RWP Shop · Публичная —") || title === "RWP Shop — карта публичной документации") {
-        return { id: "rwp-public", color: "status-info" };
-    }
-    if (title.startsWith("RWP Shop · Приватная —") || title === "RWP Shop — карта приватной документации") {
-        return { id: "rwp-private", color: "status-success" };
-    }
-    return null;
-}
-
 function graphPosition(layout, id) {
     const position = layout && typeof layout === "object" ? layout[id] : null;
     return Number.isFinite(position?.x) && Number.isFinite(position?.y)
@@ -472,6 +461,6 @@ function graphNodeRadius(degree, size, perLink, zoom = 1, missing = false) {
 }
 
 module.exports = {
-    linkId, parseGraph, repel, attractGroups, graphCluster, graphPosition, graphPositions, graphNodeRadius, resolveWiki, resolveWikiWithLookup, resolveMarkdownTarget,
+    linkId, parseGraph, repel, attractGroups, graphPosition, graphPositions, graphNodeRadius, resolveWiki, resolveWikiWithLookup, resolveMarkdownTarget,
     noteAliasesOf, maskCode, collectLinks, linkifyNotes, normalizeTitleKey, linkLookup,
 };

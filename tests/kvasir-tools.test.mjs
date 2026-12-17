@@ -11,7 +11,7 @@ assert.ok(icons.filter(name => name.endsWith(".svg")).length <= 64, "Rune loads 
 const { registerKvasirTools } = require("../rune/opencode-kvasir/tools.js");
 const { kanbanNumbers, cardFields, kanbanWidth, cardIndexAt, columnsOf, fieldsOf, initialNotes, initialStorageSettings, inScope, nextOrder, normProject, noteColumn, noteParts, notePreview, noteTemplate, projectFolders, setNoteProp } = require("../rune/opencode-kvasir/model.js");
 
-const { parseGraph, repel, attractGroups, graphCluster, graphPosition, graphPositions, graphNodeRadius } = require("../rune/opencode-kvasir/graph.js");
+const { parseGraph, repel, attractGroups, graphPosition, graphPositions, graphNodeRadius } = require("../rune/opencode-kvasir/graph.js");
 const docs = [
     { id: "a", title: "Alpha", body: "[[Beta]] [[Beta]] notes:%zz [[Missing]]" },
     { id: "b", title: "Beta", body: "[[Alpha]]" },
@@ -89,9 +89,6 @@ assert.equal(groupedNodes[2].vx, 0);
 assert.equal(groupedNodes[3].vx, 0);
 assert.equal(groupedNodes[4].vx, 0);
 assert.equal(groupedNodes[5].vx, 5);
-assert.deepEqual(graphCluster({ title: "RWP Shop · Публичная — Обзор" }), { id: "rwp-public", color: "status-info" });
-assert.deepEqual(graphCluster({ title: "RWP Shop — карта приватной документации" }), { id: "rwp-private", color: "status-success" });
-assert.equal(graphCluster({ title: "Limbus — обзор, хосты и SSH-доступ" }), null);
 assert.deepEqual(graphPosition({ a: { x: 12.5, y: -8 } }, "a"), { x: 12.5, y: -8 });
 assert.equal(graphPosition({ a: { x: "12", y: -8 } }, "a"), null);
 assert.deepEqual(graphPositions([
@@ -180,7 +177,7 @@ assert.equal(dates.occursOn(dateValue("2027-02-28"), ...dates.taskSpan({})), fal
 
 const numberStore = memoryStore({});
 const board = {
-    projectList: [{ id: "p", name: "RWP Shop" }, { id: "q", name: "OpenCode Notes" }],
+    projectList: [{ id: "p", name: "ABC Shop" }, { id: "q", name: "Demo Task List" }],
     notes: [
         { id: "linked", taskId: "b", isTask: true, projectId: "p", createdAt: 2 },
         { id: "a", isTask: true, projectId: "p", createdAt: 1 },
@@ -189,10 +186,10 @@ const board = {
     ],
 };
 const numbers = () => kanbanNumbers(board, "vault", numberStore);
-assert.deepEqual([...numbers().values()], ["RWP-2", "RWP-1", "OCN-1", "GLB-1"]);
+assert.deepEqual([...numbers().values()], ["ABC-2", "ABC-1", "DTL-1", "GLB-1"]);
 board.notes.splice(1, 1);
 board.notes.unshift({ id: "z", isTask: true, projectId: "p" });
-assert.equal(numbers().get("z"), "RWP-3");
+assert.equal(numbers().get("z"), "ABC-3");
 board.projectList[0].name = "Мой проект";
 assert.equal(numbers().get("b"), "МП-2");
 assert.equal(kanbanNumbers(board, "other", numberStore).get("z"), "МП-1");

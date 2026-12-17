@@ -1,5 +1,10 @@
-sidecar/node_modules/
 *.log
 .DS_Store
 Thumbs.db
 *.tgz
+node_modules/
+.env
+.env.*
+*.sqlite*
+*.zip
+/telegram-news-*.md

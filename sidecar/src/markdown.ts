@@ -181,4 +181,3 @@ export function loadIdentities(vaultPath: string): { data: IdentitiesData; exist
 export function saveIdentities(vaultPath: string, data: IdentitiesData): void {
     writeJsonAtomic(path.join(vaultPath, ".rune-vault", "identities.json"), data);
 }
-

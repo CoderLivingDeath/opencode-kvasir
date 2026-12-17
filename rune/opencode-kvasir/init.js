@@ -9,7 +9,7 @@ const { createNotesStorage, readTtl } = require("./storage");
 const { createCanvas, canvasIdentity } = require("./canvas");
 const { screenshot } = require("./screenshot");
 const createDbView = require("./db-view");
-const { linkId, parseGraph, repel, attractGroups, graphCluster, graphPosition, graphPositions, graphNodeRadius, resolveWiki, collectLinks, linkifyNotes } = require("./graph");
+const { linkId, parseGraph, repel, attractGroups, graphPosition, graphPositions, graphNodeRadius, resolveWiki, collectLinks, linkifyNotes } = require("./graph");
 
 const button = (text, onPress, props) => ui.button({ text, onPress, size: "small", ...props });
 const weak = (text) => ui.text(text, { size: 12, color: "text-weak" });
@@ -4943,12 +4943,12 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     }
 
     function graphGroupColorFor(note, groups = graphGroupsOf()) {
-        return graphGroupFor(note, groups)?.color || graphCluster(note)?.color || null;
+        return graphGroupFor(note, groups)?.color || null;
     }
 
     function graphGroupIdFor(note, groups = graphGroupsOf()) {
         const group = graphGroupFor(note, groups);
-        return group ? (group.id || group.query) : graphCluster(note)?.id || null;
+        return group ? (group.id || group.query) : null;
     }
 
     function graphGroupFor(note, groups = graphGroupsOf()) {
@@ -5928,9 +5928,9 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     function fallbackStorageDefaults() {
         const base = (typeof process !== "undefined" && process.env && process.env.LOCALAPPDATA) || "";
         return {
-            vaultPath: "Rune Notes (Documents)",
+            vaultPath: "Kvasir (Documents)",
             tasksPath: ".rune",
-            indexPath: base ? base.replace(/\\/g, "\\") + "\\opencode-notes\\lancedb" : "%LOCALAPPDATA%\\opencode-notes\\lancedb",
+            indexPath: base ? base.replace(/\\/g, "\\") + "\\Kvasir\\lancedb" : "%LOCALAPPDATA%\\Kvasir\\lancedb",
         };
     }
 
