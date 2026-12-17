@@ -2873,6 +2873,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         const cardDrag = kanbanGesture;
         const columnDrag = kanbanColumnGesture;
         const draggedLane = columnDrag ? kanbanLanes.find((lane) => lane.column.id === columnDrag.id) : null;
+        const columnX = columnPreviewX();
         const displayColumns = columnDragOrder(columns, columnDrag);
         return ui.frame({
             key: "kanban-workspace", direction: "box", w: "full", grow: 1, minH: 0, clip: true,
@@ -2898,13 +2899,16 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
             })] : []),
             ...renderMoveFlights(),
             ...(cardDrag?.active ? [ui.col({
-                key: "card-preview", pin: { left: kanbanPreview.x, top: kanbanPreview.y },
+                key: "card-preview:" + kanbanPreview.x + ":" + kanbanPreview.y,
+                pin: { left: kanbanPreview.x, top: kanbanPreview.y },
                 w: kanbanPreviewW, h: kanbanPreviewH, opacity: 0.97, ...cardSurface(),
+                layout: false, enter: "none", exit: "none",
                 shadow: "floating", raise: true, pad: 10, pl: 38, gap: 6, clip: 12,
             }, cardContent(cardDrag.note))] : []),
             ...(columnDrag?.active && draggedLane ? [ui.col({
-                key: "column-preview", pin: { left: columnPreviewX(), top: 0 },
+                key: "column-preview:" + columnX, pin: { left: columnX, top: 0 },
                 w: columnDrag.width, h: "full", opacity: 0.94, radius: 8, fill: "bg-weak",
+                layout: false, enter: "none", exit: "none",
                 border: "border-base", shadow: "overlay", raise: true, pad: 8, gap: 6, clip: true,
             }, columnPreviewContent(draggedLane))] : []),
         ]);

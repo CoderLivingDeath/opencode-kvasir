@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createCanvas } from "../rune/opencode-kvasir/canvas.js";
 import G from "../rune/opencode-kvasir/canvas-geometry.js";
+
+const init = readFileSync(new URL("../rune/opencode-kvasir/init.js", import.meta.url), "utf8");
+assert.match(init, /key: "card-preview:" \+ kanbanPreview\.x \+ ":" \+ kanbanPreview\.y,[\s\S]*?layout: false, enter: "none", exit: "none"/);
+assert.match(init, /key: "column-preview:" \+ columnX,[\s\S]*?layout: false, enter: "none", exit: "none"/);
 
 const boxA = { id: "a", type: "rect", x: 0, y: 0, w: 100, h: 80 };
 const boxB = { ...boxA, id: "b", x: 300 };
@@ -124,6 +129,17 @@ delete globalThis.task;
 await click("+ Стикер");
 await drag(400, 250);
 assert.equal(items()[0].text, "Стикер");
+input().onPointerDown({ x: 400, y: 250, button: "left" });
+input().onPointerMove({ x: 420, y: 250 });
+const draggedNode = () => draw().find(n => n.props?.key?.startsWith("canvas-preview:"))?.props;
+const firstDrag = draggedNode();
+assert.ok(firstDrag);
+assert.equal(firstDrag.layout, false);
+assert.equal(firstDrag.enter, "none");
+assert.equal(firstDrag.exit, "none");
+input().onPointerMove({ x: 432, y: 250 });
+assert.notEqual(draggedNode().key, firstDrag.key);
+input().onPointerUp({ cancelled: true });
 await drag(400, 250);
 await drag(400, 250);
 editor.SetText("Мой текст");

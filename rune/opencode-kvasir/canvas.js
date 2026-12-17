@@ -187,6 +187,7 @@ function createCanvas({ ui, button, Dialog, Images, Theme, System, editor, stora
         s.width = width;
         s.height = height;
         const all = s.preview || s.items;
+        const originalItems = new Map(s.items.map((item) => [item.id, item]));
         const hidden = new Set(all.filter((n) => n.hidden).map((n) => n.id));
         const closed = new Set(all.filter((n) => n.collapsed).map((n) => n.id));
         if (closed.size) {
@@ -782,6 +783,7 @@ function createCanvas({ ui, button, Dialog, Images, Theme, System, editor, stora
         function drawNode(n) {
             const { x, y } = screen(n), w = n.w * s.zoom, h = n.h * s.zoom;
             if (x + w < 0 || y + h < 0 || x > width || y > height + 120) return;
+            const moving = n.ghost || (!!s.drag && originalItems.get(n.id) !== n);
             const active = s.ids.has(n.id), hover = !s.drag && n.id === s.hover || s.drag?.parent?.id === n.id;
             const task = tasksById.get(n.taskId);
             const sticky = n.type === "sticky", card = n.type === "task", frame = n.type === "frame";
@@ -800,16 +802,16 @@ function createCanvas({ ui, button, Dialog, Images, Theme, System, editor, stora
             const image = shapeImage(n, fill, border, borderWidth);
             const opacity = n.ghost ? 0.5 : n.opacity ?? 1;
             const activity = n.ghost ? [] : toolOverlay("canvas", target(n.id), w, h);
-            if (image != null) layers.push(ui.image({ key: "outline-" + n.id, image, fit: "fill", opacity,
-                layout: n.ghost ? false : undefined,
-                enter: n.ghost ? "none" : undefined, exit: n.ghost ? "none" : undefined,
+            if (image != null) layers.push(ui.image({ key: moving ? "outline-preview:" + n.id + ":" + x + ":" + y : "outline-" + n.id, image, fit: "fill", opacity,
+                layout: moving ? false : undefined,
+                enter: moving ? "none" : undefined, exit: moving ? "none" : undefined,
                 pin: { left: x - w * 0.02, top: y - h * 0.02 }, w: w * 1.04, h: h * 1.04, rotate: n.angle || 0 }));
             layers.push(ui.col({
-                // Keep Rune from interpolating between already smoothed preview positions.
-                key: n.ghost && sticky ? "canvas-preview:" + x + ":" + y : "canvas-" + n.id,
+                // Avoid restarting Rune's tween for each preview update.
+                key: moving ? "canvas-preview:" + n.id + ":" + x + ":" + y : "canvas-" + n.id,
                 pin: { left: x, top: y }, w, h, radius, clip: radius, rotate: n.angle || 0,
-                opacity, layout: n.ghost ? false : undefined,
-                enter: n.ghost ? "none" : undefined, exit: n.ghost ? "none" : undefined,
+                opacity, layout: moving ? false : undefined,
+                enter: moving ? "none" : undefined, exit: moving ? "none" : undefined,
                 pad: Math.min(h * 0.15, 12 * contentZoom), gap: 5 * contentZoom,
                 scale: !n.kanban && s.enter?.id === n.id ? 0.96 + 0.04 * ease : 1,
                 fill: image == null ? fill : undefined, border, borderWidth: image == null ? borderWidth : 0,
