@@ -8,7 +8,7 @@ import * as S from "../src/storage";
 
 const temps: string[] = [];
 function temp(prefix = "notes-storage-") {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
     temps.push(dir);
     return dir;
 }

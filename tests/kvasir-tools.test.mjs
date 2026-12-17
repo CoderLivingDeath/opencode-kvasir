@@ -258,7 +258,7 @@ async function canvasChecks(invoke) {
 }
 // Vault mode integration: the same tools work through the file-backed storage layer.
 process.env.NOTES_EMBED_FAKE = "1";
-const vaultBase = fs.mkdtempSync(path.join(os.tmpdir(), "notes-vault-test-"));
+const vaultBase = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "notes-vault-test-")));
 process.env.LOCALAPPDATA = vaultBase;
 process.env.NOTES_EMBED_DB = path.join(vaultBase, "index-cache");
 const vaultPath = path.join(vaultBase, "Vault кириллица");
