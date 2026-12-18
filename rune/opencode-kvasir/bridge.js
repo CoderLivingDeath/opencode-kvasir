@@ -11,6 +11,7 @@ function createSidecarClient(ctx) {
     const Process = ctx.services.Process;
     let handle = null;
     let buffer = "";
+    let draining = false;
     let nextId = 1;
     let disposed = false;
     const pending = new Map();
@@ -27,9 +28,9 @@ function createSidecarClient(ctx) {
 
     function parseLine(line) {
         const trimmed = line.trim();
-        if (!trimmed) return;
+        if (!trimmed) return true;
         let message;
-        try { message = JSON.parse(trimmed); } catch { return; }
+        try { message = JSON.parse(trimmed); } catch { return false; }
         if (!message || typeof message !== "object") return;
         if (message.event) {
             emitEvent(message);
@@ -37,6 +38,18 @@ function createSidecarClient(ctx) {
         }
         const item = pending.get(message.id);
         if (!item) return;
+        if (Array.isArray(message.noteBatch)) {
+            if (!item.notes) item.notes = [];
+            if (message.offset === item.notes.length) {
+                for (const note of message.noteBatch) item.notes.push(note);
+                return;
+            }
+            message.error = "Out-of-order Vault snapshot";
+        } else if (message.noteCount !== undefined) {
+            if (item.notes?.length !== message.noteCount || !["data", "snapshot", "changes"].includes(message.field)
+                || !Array.isArray(message.result?.[message.field]?.notes)) message.error = "Incomplete Vault snapshot";
+            else message.result[message.field].notes = item.notes;
+        }
         pending.delete(message.id);
         if (item.timer) clearTimeout(item.timer);
         if (message.error) {
@@ -48,18 +61,21 @@ function createSidecarClient(ctx) {
     }
 
     function drain() {
+        draining = true;
+        const until = Date.now() + 8;
         let index;
         while ((index = buffer.indexOf("\n")) >= 0) {
             const line = buffer.slice(0, index);
             buffer = buffer.slice(index + 1);
             parseLine(line);
+            if (Date.now() >= until) {
+                setTimeout(drain, 1);
+                return;
+            }
         }
-        const trimmed = buffer.trim();
-        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-            try { JSON.parse(trimmed); } catch { return; }
-            buffer = "";
-            parseLine(trimmed);
-        }
+        // Rune can also deliver a complete line without its newline.
+        if (buffer.endsWith("}") && parseLine(buffer) !== false) buffer = "";
+        draining = false;
     }
 
     function failAll(message) {
@@ -97,8 +113,9 @@ function createSidecarClient(ctx) {
                 console.error("Kvasir sidecar:", chunk);
                 return;
             }
+            if (handle !== spawned) return;
             buffer += chunk;
-            drain();
+            if (!draining) drain();
         });
         spawned.Exited.Connect((exit) => {
             if (handle !== spawned) return;
@@ -120,7 +137,7 @@ function createSidecarClient(ctx) {
                 reject(new Error("Kvasir sidecar request timed out: " + method));
             }, timeoutMs);
             pending.set(id, { resolve, reject, timer });
-            const payload = JSON.stringify({ id, method, params: params || {} }) + "\n";
+            const payload = JSON.stringify({ id, method, params: params || {}, streamNotes: true }) + "\n";
             let attempts = 0;
             const send = () => {
                 if (!pending.has(id)) return;

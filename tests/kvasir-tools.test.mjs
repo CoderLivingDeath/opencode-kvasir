@@ -11,7 +11,7 @@ assert.ok(icons.filter(name => name.endsWith(".svg")).length <= 64, "Rune loads 
 const { registerKvasirTools } = require("../rune/opencode-kvasir/tools.js");
 const { kanbanNumbers, cardFields, kanbanWidth, cardIndexAt, columnsOf, fieldsOf, initialNotes, initialStorageSettings, inScope, nextOrder, normProject, noteColumn, noteParts, notePreview, noteTemplate, projectFolders, setNoteProp } = require("../rune/opencode-kvasir/model.js");
 
-const { parseGraph, repel, attractGroups, graphClusters, graphPosition, graphPositions, graphNodeRadius } = require("../rune/opencode-kvasir/graph.js");
+const { graphHit, graphNeighborhood, graphLabelSpace, parseGraph, repel, graphCollisionSteps, attractGroups, graphClusters, graphPosition, graphPositions, graphSpawnPositions, graphNodeRadius } = require("../rune/opencode-kvasir/graph.js");
 const docs = [
     { id: "a", title: "Alpha", body: "[[Beta]] [[Beta]] notes:%zz [[Missing]]" },
     { id: "b", title: "Beta", body: "[[Alpha]]" },
@@ -42,7 +42,7 @@ const resolvedWithoutCode = parseGraph([{ ...resolveDocs[1], body: "```\n[[Ар�
 assert.equal(resolvedWithoutCode.edges.length, 0);
 
 // Titles sanitized for Windows filenames still resolve, links work across scopes, and backlinks are collected.
-const { collectLinks, linkifyNotes } = require("../rune/opencode-kvasir/graph.js");
+const { collectLinks, createLinkCache, linkifyNotes } = require("../rune/opencode-kvasir/graph.js");
 const linkDocs = [
     { id: "a1", title: "Тест длинная задача", path: "Projects/app/Тест длинная задача.md", body: "См. [[Тест: изображения]] и [[Альфа|Alpha]]\n```\n[[Не ссылка]]\n```\n[md](../other/Другая.md#part)" },
     { id: "a2", title: "Тест изображения", path: "Projects/app/Тест изображения.md", body: "Обратно [[Тест: длинная задача]]" },
@@ -62,6 +62,32 @@ assert.ok(linkedText.includes("(kvasir:a2)"));
 assert.ok(linkedText.includes("(kvasir:b1)"));
 assert.ok(linkedText.includes("(kvasir:b2#part)"));
 assert.ok(linkedText.includes("```\n[[Не ссылка]]\n```"));
+// Reused link caches keep backlink order and invalidate both parsed bodies and lookup metadata.
+const cachedNotes = [
+    { id: "target", title: "Target", path: "A/Target.md", project: "p", aliases: ["Alias"], body: "" },
+    { id: "s1", title: "Source 1", path: "B/Source 1.md", project: "p", body: "[[Target]] [md](../A/Target.md)" },
+    { id: "s2", title: "Source 2", path: "B/Source 2.md", project: "p", body: "[[Target]]" },
+];
+const linkCache = createLinkCache();
+assert.deepEqual(collectLinks(cachedNotes, cachedNotes[0], "p", linkCache).backlinks.map(link => link.id), ["s1", "s2"]);
+assert.deepEqual(collectLinks(cachedNotes, cachedNotes[0], "p", linkCache).backlinks.map(link => link.id), ["s1", "s2"]);
+cachedNotes[1].body = "nothing";
+assert.deepEqual(collectLinks(cachedNotes, cachedNotes[0], "p", linkCache).backlinks.map(link => link.id), ["s2"]);
+cachedNotes[0].aliases = ["New Alias"];
+cachedNotes.push({ id: "s3", title: "Source 3", path: "B/Source 3.md", project: "p", body: "[[New Alias]]" });
+assert.deepEqual(collectLinks(cachedNotes, cachedNotes[0], "p", linkCache).backlinks.map(link => link.id), ["s2", "s3"]);
+cachedNotes[0].path = "C/Target.md";
+cachedNotes.push({ id: "s4", title: "Source 4", path: "B/Source 4.md", project: "p", body: "[md](../C/Target.md)" });
+assert.deepEqual(collectLinks(cachedNotes, cachedNotes[3], "p", linkCache).outgoing.map(link => link.id), ["target"]);
+assert.deepEqual(collectLinks(cachedNotes, cachedNotes[0], "other", linkCache).backlinks, []);
+cachedNotes.splice(2, 1);
+assert.deepEqual(collectLinks(cachedNotes, cachedNotes[0], "p", linkCache).backlinks.map(link => link.id), ["s3", "s4"]);
+const graphLinkCache = createLinkCache();
+const beforeGhost = parseGraph(cachedNotes, "p", true, null, graphLinkCache);
+cachedNotes[1].body = "[[Fresh ghost]]";
+const afterGhost = parseGraph(cachedNotes, "p", true, null, graphLinkCache);
+assert.ok(!beforeGhost.nodeInfo.has("missing:fresh ghost"));
+assert.ok(afterGhost.nodeInfo.has("missing:fresh ghost"));
 // Unresolved/ambiguous links are left as-is; attachments are not turned into note links.
 const ambiguousDocs = [...linkDocs, { id: "s1", title: "Same", path: "A/Same.md", body: "" }, { id: "s2", title: "Same", path: "B/Same.md", body: "" }, { id: "amb", title: "Amb", path: "Amb.md", body: "[[Same]] ![[pic.png]] [[Missing]]" }];
 assert.equal(linkifyNotes(ambiguousDocs.at(-1).body, ambiguousDocs, ambiguousDocs.at(-1), "*"), ambiguousDocs.at(-1).body);
@@ -74,6 +100,320 @@ for (const count of [2, 512]) {
     assert.ok(nodes.at(-1).vx > 0);
     assert.ok(nodes.every((n) => Number.isFinite(n.vx) && n.vy === 0));
 }
+{
+    const nodes = Array.from({ length: 400 }, (_, i) => ({ id: String(i), x: 0, y: 0, vx: 0, vy: 0 }));
+    const degrees = new Map(nodes.map(node => [node.id, 1]));
+    const steps = graphCollisionSteps(nodes, degrees, 28, 1.4, 1);
+    let result;
+    do { result = steps.next(); } while (!result.done);
+    assert.ok(result.value > 0, "large overlapping graphs should detect collisions");
+    for (const node of nodes) { node.x += node.vx; node.y += node.vy; }
+    assert.ok(nodes.filter(node => node.x !== 0 || node.y !== 0).length > nodes.length * 0.9,
+        "collision forces should spread a dense pile instead of moving only a few nodes");
+    assert.ok(nodes.every(node => Number.isFinite(node.x) && Number.isFinite(node.y)));
+}
+function dragStep(activity, byId, degrees) {
+    const { stepGraphPull } = require("../rune/opencode-kvasir/graph.js");
+    const sim = stepGraphPull(activity, byId, degrees, { collision: 28, collisionStrength: 1.4 }, 1);
+    let result;
+    do result = sim.next(); while (!result.done);
+    return result.value;
+}
+
+// The cursor controls the hub only. Radial and transverse pulls deform the neighborhood.
+{
+    const { graphActivity, beginGraphPull } = require("../rune/opencode-kvasir/graph.js");
+    for (const count of [24, 882]) {
+        const hub = { id: 0, x: 0, y: 0, links: [], restored: true };
+        const leaves = Array.from({ length: count }, (_, i) => {
+            const angle = i * 2.399963;
+            const r = 150 + 32 * Math.sqrt(i);
+            hub.links.push({ otherId: i + 1 });
+            return { id: i + 1, x: r * Math.cos(angle), y: r * Math.sin(angle),
+                links: [{ otherId: 0 }], restored: true };
+        });
+        const outside = { id: -1, x: 5000, y: 0, links: [], restored: true };
+        const nodes = [hub, ...leaves, outside];
+        const byId = new Map(nodes.map(n => [n.id, n]));
+        const degrees = new Map(nodes.map(n => [n.id, n.links.length]));
+        const activity = graphActivity(nodes);
+        const step = () => dragStep(activity, byId, degrees);
+        hub.fixed = true;
+        beginGraphPull(hub, activity, byId);
+        const start = leaves.map(n => n.y);
+        hub.y = 200;
+        step();
+        const shifts = leaves.map((n, i) => n.y - start[i]);
+        assert.ok(shifts.some(d => d > 0) && Math.max(...shifts) < 100);
+        assert.ok(Math.max(...shifts) - Math.min(...shifts) > 1, "neighbors respond independently");
+        step();
+        assert.ok(leaves[0].y > shifts[0], "inertia continues when the cursor stops");
+        hub.y = -200;
+        step();
+        assert.equal(hub.y, -200);
+        assert.equal(outside.y, 0);
+        assert.ok(!activity.active.has(outside));
+        hub.fixed = false;
+        for (let i = 0; i < 180 && step(); i++) {}
+        assert.equal(activity.active.size, 0);
+        assert.doesNotThrow(() => JSON.stringify(nodes));
+    }
+}
+
+// Only saved tails need a separate relaxation pass. A drag settles on its own.
+{
+    const { graphActivity, beginGraphPull } = require("../rune/opencode-kvasir/graph.js");
+    for (const shape of ["tail", "line", "drag"]) {
+        const dragged = shape === "drag";
+        const hub = { id: 0, x: 0, y: 0, links: [], restored: true };
+        const leaves = Array.from({ length: 24 }, (_, i) => {
+            hub.links.push({ otherId: i + 1 });
+            return { id: i + 1, x: shape === "line" ? 60 + i * 52 : 120 + i % 6 * 52, y: shape === "line" ? 0 : 80 + Math.floor(i / 6) * 55,
+                links: [{ otherId: 0 }], restored: true };
+        });
+        const nodes = [hub, ...leaves];
+        const byId = new Map(nodes.map(n => [n.id, n]));
+        const activity = graphActivity(nodes);
+        if (dragged) {
+            hub.fixed = true;
+            beginGraphPull(hub, activity, byId);
+            for (const y of [500, -400, 800]) {
+                hub.y = y;
+                dragStep(activity, byId, new Map());
+                assert.ok(Math.abs(leaves[0].y - y) > 100);
+            }
+            hub.fixed = false;
+            for (let i = 0; i < 180 && dragStep(activity, byId, new Map()); i++) {}
+            assert.equal(activity.active.size, 0);
+        } else {
+            activity.relax(hub, byId);
+            assert.equal(activity.active.size, leaves.length);
+            for (let frame = 0; frame < 60; frame++) {
+                activity.balance(byId, 0.5);
+                repel(leaves, 3195, 0.5);
+                for (const n of leaves) {
+                    n.vx *= 0.83;
+                    n.vy *= 0.83;
+                    n.x += n.vx;
+                    n.y += n.vy;
+                }
+            }
+        }
+        const quadrants = new Set(leaves.map(n => (n.x > hub.x ? 1 : 0) + (n.y > hub.y ? 2 : 0)));
+        assert.equal(quadrants.size, 4);
+        assert.ok(!activity.active.has(hub));
+    }
+}
+
+// Independent neighbors wake obstacles on contact and transfer tension to other branches.
+{
+    const { graphActivity, beginGraphPull } = require("../rune/opencode-kvasir/graph.js");
+    const nodes = Array.from({ length: 34 }, (_, id) => ({
+        id, x: id % 2 ? id * 100 : -id * 100, y: 0, restored: true, links: id ? [{ otherId: 0 }] : [],
+    }));
+    const [hub, leaf, branch] = nodes;
+    hub.links = nodes.slice(1).map(n => ({ otherId: n.id }));
+    const obstacle = { id: 34, x: 100, y: 46, links: [], restored: true };
+    const next = { id: 35, x: -200, y: -120, links: [{ otherId: 2 }], restored: true };
+    nodes.push(obstacle, next);
+    branch.links.push({ otherId: 35 });
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const activity = graphActivity(nodes);
+    hub.fixed = true;
+    beginGraphPull(hub, activity, byId);
+    hub.y = 200;
+    dragStep(activity, byId, new Map());
+    assert.ok(activity.active.has(leaf) && activity.active.has(obstacle));
+    dragStep(activity, byId, new Map());
+    assert.ok(obstacle.vy > 0);
+    assert.ok(branch.y > 0 && branch.y < leaf.y);
+    assert.ok(activity.active.has(next), "the branch still pulls on its outgoing edge");
+}
+
+// A drag on a leaf travels one link at a time; a stationary hold stops the simulation.
+{
+    const { graphActivity, beginGraphPull } = require("../rune/opencode-kvasir/graph.js");
+    const nodes = [[1], [0, 2], [1]].map((ids, id) => ({
+        id, x: id * 120, y: 0, restored: true, links: ids.map(otherId => ({ otherId })),
+    }));
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const activity = graphActivity(nodes);
+    const step = () => dragStep(activity, byId, new Map());
+    const [leaf, middle, end] = nodes;
+    leaf.fixed = true;
+    beginGraphPull(leaf, activity);
+    leaf.x = -100;
+    step();
+    assert.ok(activity.active.has(middle) && !activity.active.has(end));
+    for (let frame = 0; frame < 180 && step(); frame++) {}
+    assert.equal(activity.active.size, 1);
+    assert.ok(end.x < 235 && end.x > 160, "the impulse reaches the far end without towing the entire chain");
+    leaf.x -= 50;
+    assert.ok(step());
+    leaf.fixed = false;
+    for (let frame = 0; frame < 180 && step(); frame++) {}
+    assert.equal(activity.active.size, 0);
+
+    middle.fixed = true;
+    beginGraphPull(middle, activity);
+    for (let i = 0; i < 15; i++) {
+        middle.y += 8;
+        step();
+    }
+    for (let i = 0; i < 90 && step(); i++) {}
+    middle.fixed = false;
+    for (let i = 0; i < 180 && step(); i++) {}
+    assert.ok(Math.abs(middle.y - 120) < 2);
+    assert.ok(middle.y - Math.max(leaf.y, end.y) > 50, "the chain keeps its bend after release");
+    assert.equal(activity.active.size, 0);
+}
+
+// A leaf cannot wake the whole star through a sub-threshold impulse on its hub.
+{
+    const { graphActivity, beginGraphPull } = require("../rune/opencode-kvasir/graph.js");
+    const nodes = Array.from({ length: 201 }, (_, id) => ({
+        id, x: id * 100, y: 0, restored: true, links: id ? [{ otherId: 0 }] : [],
+    }));
+    const [hub, leaf] = nodes;
+    for (const other of nodes.slice(1)) hub.links.push({ otherId: other.id });
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const activity = graphActivity(nodes);
+    leaf.fixed = true;
+    beginGraphPull(leaf, activity);
+    leaf.x += 8;
+    for (let i = 0; i < 10; i++) dragStep(activity, byId, new Map());
+    assert.deepEqual([...activity.active], [leaf]);
+    leaf.x += 65;
+    dragStep(activity, byId, new Map());
+    assert.ok(!activity.active.has(hub));
+    dragStep(activity, byId, new Map());
+    assert.ok(activity.active.has(hub), "sustained tension wakes the hub");
+}
+
+// A pair across a cell boundary receives one equal and opposite collision impulse.
+{
+    const { graphActivity, beginGraphPull } = require("../rune/opencode-kvasir/graph.js");
+    const nodes = [35, 45].map((x, id) => ({ id, x, y: 0, links: [], vx: 0, vy: 0 }));
+    const [a, b] = nodes;
+    const activity = graphActivity(nodes);
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    beginGraphPull(a, activity);
+    dragStep(activity, byId, new Map());
+    assert.ok(Math.abs(a.vx + (29.6 - 10) * 0.7 * 0.74) < 1e-8);
+    assert.equal(a.vx, -b.vx);
+    const cells = activity.pull.cells;
+    assert.equal(cells.size, 2);
+    a.x = 82;
+    b.x = 90;
+    a.vx = b.vx = 0;
+    a.fixed = true;
+    dragStep(activity, byId, new Map());
+    assert.equal(cells.size, 1);
+    assert.equal(a.x, 82);
+    assert.ok(b.x > 90);
+    activity.sleep(b);
+    activity.sleep(a);
+    assert.equal(cells.size, 0);
+}
+
+// Slow neighbors within the wake radius must not keep waking each other.
+{
+    const { graphActivity, beginGraphPull } = require("../rune/opencode-kvasir/graph.js");
+    const nodes = [0, 35].map((x, id) => ({ id, x, y: 0, links: [], vx: 0, vy: 0 }));
+    const activity = graphActivity(nodes);
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    beginGraphPull(nodes[0], activity);
+    nodes[0].still = 2;
+    for (let i = 0; i < 10; i++) dragStep(activity, byId, new Map());
+    assert.equal(activity.active.size, 0);
+    assert.equal(activity.pull.cells.size, 0);
+}
+
+// Restored positions stay asleep until a nearby edit, drag or collision.
+{
+    const { graphActivity } = require("../rune/opencode-kvasir/graph.js");
+    const nodes = Array.from({ length: 1026 }, (_, i) => ({
+        id: String(i), x: i * 80 - 20, y: 0, vx: 0, vy: 0, restored: true,
+    }));
+    const saved = graphPositions(nodes);
+    const { active, wake, wakeNear, settle } = graphActivity(nodes);
+    assert.equal(active.size, 0);
+    const first = nodes[0];
+    wake(first);
+    wakeNear(first, 100);
+    assert.deepEqual([...active], nodes.slice(0, 2));
+    for (let i = 0; i < 5; i++) settle(first);
+    assert.ok(active.has(first));
+    first.vx = 2;
+    settle(first);
+    first.vx = 0.1;
+    for (let i = 0; i < 6; i++) settle(first);
+    assert.equal(first.vx, 0);
+    assert.ok(!active.has(first));
+    wakeNear(nodes[1], 100);
+    assert.ok(active.has(first));
+    assert.deepEqual(graphPositions(nodes), saved);
+    const added = { id: "added", x: 0, y: 0, vx: 0, vy: 0 };
+    const restored = Object.entries(saved).map(([id, pos]) => ({ id, ...pos, restored: true }));
+    assert.equal(graphActivity([...restored, added]).active.size, 3);
+}
+// Tree traversal must not double-count pairs, even across a cell boundary.
+{
+    const nodes = Array.from({ length: 300 }, (_, i) => ({
+        id: String(i), x: i % 20, y: Math.floor(i / 20), vx: 0, vy: 0,
+    }));
+    const probe = nodes[148];
+    let expectedX = 0, expectedY = 0;
+    for (const n of nodes) {
+        if (n === probe) continue;
+        const dx = probe.x - n.x, dy = probe.y - n.y;
+        const d = Math.hypot(dx, dy);
+        const force = (74 - d) * 0.06 / d;
+        expectedX += dx * force;
+        expectedY += dy * force;
+    }
+    repel(nodes, 0, 1);
+    assert.ok(Math.hypot(probe.vx - expectedX, probe.vy - expectedY) < 1e-8);
+    for (const n of nodes) {
+        n.x *= 100;
+        n.y *= 100;
+        n.vx = n.vy = 0;
+    }
+    repel(nodes, 1000, 1);
+    assert.ok(nodes[0].vx < 0 && nodes[0].vy < 0);
+    assert.ok(Math.abs(nodes.reduce((sum, n) => sum + n.vx, 0)) < 1e-8);
+    assert.ok(Math.abs(nodes.reduce((sum, n) => sum + n.vy, 0)) < 1e-8);
+}
+// The per-frame repulsion pass also resolves near collisions, including in the tree.
+{
+    const { repelSteps, runSlices } = require("../rune/opencode-kvasir/graph.js");
+    for (const count of [2, 1026]) {
+        const nodes = Array.from({ length: count }, (_, i) => ({
+            id: String(i), x: i < 2 ? i * 30 : i * 100, y: 0, vx: 0, vy: 0, fixed: i !== 1,
+        }));
+        const degrees = new Map([["0", 10], ["1", 10]]);
+        const steps = repelSteps(nodes, 0, 1, degrees, { collision: 28, collisionStrength: 1.4 });
+        await runSlices(steps, () => {}, () => true, undefined, 4096);
+        assert.equal(nodes[0].vx, 0);
+        assert.ok(Math.abs(nodes[1].vx - ((74 - 30) * 0.06 + (38 - 30) * 0.7)) < 1e-8);
+    }
+}
+// Cancel between batches, then retry with the same cache. Never expose a partial graph.
+{
+    const { runSlices, parseGraphSteps, collectLinksSteps, graphClustersSteps } = require("../rune/opencode-kvasir/graph.js");
+    const many = Array.from({ length: 600 }, (_, i) => ({ id: String(i), title: String(i), body: "[[0]]" }));
+    const cache = createLinkCache();
+    const build = () => parseGraphSteps(many, "*", true, "1", cache);
+    let active = true, pauses = 0;
+    assert.equal(await runSlices(build(), () => { active = false; }, () => active), undefined);
+    const drain = steps => runSlices(steps, () => { pauses++; }, () => true);
+    const built = await drain(build());
+    assert.ok(pauses > 1);
+    assert.equal(built.signature, parseGraph(many, "*", true, "1").signature);
+    assert.deepEqual(await drain(graphClustersSteps(built)), graphClusters(built));
+    assert.equal((await drain(collectLinksSteps(many, many[0], "*", cache))).backlinks.length, 599);
+}
+
 const groupedNodes = [
     { group: "a", x: -10, y: 0, vx: 0, vy: 0 },
     { group: "a", x: 10, y: 0, vx: 0, vy: 0 },
@@ -118,6 +458,108 @@ assert.equal(graphPosition({ a: { x: "12", y: -8 } }, "a"), null);
 assert.deepEqual(graphPositions([
     { id: "a", x: 1, y: 2 }, { id: "b", x: Infinity, y: 3 },
 ]), { a: { x: 1, y: 2 } });
+// A large star, disconnected communities and unlinked notes must start apart.
+{
+    const { clusterLayoutSteps } = require("../rune/opencode-kvasir/graph.js");
+    const nodes = Array.from({ length: 1026 }, (_, i) => ({
+        id: String(i), group: i < 883 ? "hub" : i < 950 ? undefined : "g" + i % 4,
+    }));
+    const layout = () => Array.from(clusterLayoutSteps(nodes, new Map([["42", 882]])));
+    layout();
+    assert.equal(nodes[42].x, 0);
+    assert.equal(nodes[42].y, 0);
+    const homes = [...new Set(nodes.map(n => n.home))];
+    assert.equal(homes.length, 6);
+    for (const a of homes) for (const b of homes) {
+        if (a !== b) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) >= a.radius + b.radius + 199);
+    }
+    const saved = graphPositions(nodes);
+    nodes.push({ id: "new", group: "other" });
+    layout();
+    assert.deepEqual(graphPositions(nodes.slice(0, -1)), saved);
+    assert.ok(nodes.every(n => Number.isFinite(n.x) && Number.isFinite(n.y)));
+}
+const placedGraphNodes = [
+    { id: "old-a", group: "a", x: -40, y: 10 },
+    { id: "old-b", group: "a", x: 40, y: 10 },
+];
+const spawnedGraphNodes = graphSpawnPositions([
+    { id: "added-a", group: "a" },
+    { id: "new-b", group: "b" },
+    { id: "new-c", group: "b" },
+    { id: "new-d", group: "c" },
+], placedGraphNodes, 60);
+assert.deepEqual(placedGraphNodes.map(({ x, y }) => ({ x, y })), [{ x: -40, y: 10 }, { x: 40, y: 10 }]);
+assert.ok(Math.hypot(spawnedGraphNodes.get("added-a").x, spawnedGraphNodes.get("added-a").y - 10) < 200,
+    "new members of an existing cluster should spawn near it");
+assert.ok(Math.min(spawnedGraphNodes.get("new-b").x, spawnedGraphNodes.get("new-c").x) > 40 + 120,
+    "a new cluster should spawn beyond the existing graph with a gap");
+assert.ok(spawnedGraphNodes.get("new-d").x > Math.max(spawnedGraphNodes.get("new-b").x, spawnedGraphNodes.get("new-c").x) + 120,
+    "separate new clusters should spawn in separate areas");
+{
+    const hit = graphHit([{ id: "a", x: 5, y: 0, radius: 8 }, { id: "b", x: 2, y: 0, radius: 5 }], 1, 0);
+    assert.equal(hit.id, "b");
+    assert.equal(graphHit([hit], 8, 0), null);
+    const space = graphLabelSpace();
+    space(10, 4, 8, 8, true);
+    assert.equal(space(16, 10, 80, 20), false);
+    assert.equal(space(30, 30, 90, 20), true);
+    assert.equal(space(115, 35, 40, 20), false);
+    const edges = [{ from: "c", to: "b" }, { from: "c", to: "d" }];
+    const first = new Set(["a", "b"]);
+    assert.deepEqual([...graphNeighborhood(edges, first, 2)], ["a", "b", "c"]);
+    assert.deepEqual([...graphNeighborhood(edges, first, 3)], ["a", "b", "c", "d"]);
+    assert.equal(first.size, 2);
+}
+
+// Keep encoded note targets and source offsets when skipping image-only Markdown.
+{
+    const { maskCode } = require("../rune/opencode-kvasir/graph.js");
+    const text = "a `[[fake]]`\n~~~md\r\n[[fake]]\n~~~\n[[real]]";
+    assert.equal(maskCode(text), "a           \n      \n        \n   \n[[real]]");
+    const notes = [
+        { id: "a", title: "A", path: "A.md", body: "99% .md ![scan](file.png) [note](B%2Emd)" },
+        { id: "b", title: "B", path: "B.md", body: "" },
+    ];
+    assert.deepEqual(parseGraph(notes, "*", true, null).edges, [{ from: "a", to: "b" }]);
+}
+
+// Restore dots progressively without replacing the whole preview or drawing dangling links.
+{
+    const { graphPages, graphClustersSteps } = require("../rune/opencode-kvasir/graph.js");
+    const nodes = Array.from({ length: 1026 }, (_, id) => ({ id: String(id) }));
+    const last = nodes.at(-1).id;
+    const edges = nodes.slice(0, -1).map(node => ({ from: node.id, to: last }));
+    const previous = nodes.map(node => ({ ...node }));
+    const savedDot = previous[500];
+    const pages = graphPages(nodes, edges, previous);
+    assert.ok(pages.next());
+    assert.equal(pages.nodes[0], nodes[0]);
+    assert.equal(pages.nodes[500], savedDot);
+    assert.equal(pages.edges.length, 0);
+    let links = 0;
+    while (pages.next()) {
+        assert.ok(pages.edges.length - links <= 128);
+        if (pages.edges.length) assert.equal(pages.nodes.at(-1), nodes.at(-1));
+        links = pages.edges.length;
+    }
+    assert.deepEqual(pages.edges, edges);
+    assert.deepEqual(pages.nodes, nodes);
+    assert.equal(graphPages([], []).next(), false);
+    assert.throws(() => graphPages(nodes, [{ from: "10", to: "unknown" }]), /отсутствующий узел/);
+    const cold = graphPages(nodes, [{ from: "10", to: "5" }, { from: "2", to: "512" }]);
+    assert.ok(cold.next());
+    assert.equal(cold.nodes.length, 128);
+    assert.equal(cold.edges.length, 1);
+    const manual = new Map([["10", { id: "red", color: "#ff0000" }]]);
+    const graph = { nodeInfo: new Map(nodes.map(node => [node.id, node])), edges };
+    const steps = graphClustersSteps(graph, manual, false);
+    let value;
+    do value = steps.next(); while (!value.done);
+    assert.deepEqual(value.value.colors, new Map([["10", "#ff0000"]]));
+    assert.deepEqual(value.value.layoutGroups, graphClusters(graph, manual).layoutGroups);
+}
+
 assert.equal(graphNodeRadius(0, 7, 1.6), 7);
 assert.equal(graphNodeRadius(4, 7, 1.6), 13);
 assert.equal(graphNodeRadius(20, 7, 1.6), 24);
@@ -306,6 +748,28 @@ function mockProcess() {
         },
     };
 }
+// A snapshot can span multiple output events; reject missing batches instead of opening a partial Vault.
+{
+    const { createSidecarClient } = require("../rune/opencode-kvasir/bridge.js");
+    let output, request;
+    const client = createSidecarClient({ services: { Process: { Spawn: () => ({
+        Running: () => true, Kill() {}, Exited: { Connect() {} },
+        Output: { Connect(fn) { output = chunk => fn("stdout", chunk); } },
+        Write(text) { request = JSON.parse(text); return true; },
+    }) } } });
+    const open = client.request("storage.open");
+    assert.equal(request.streamNotes, true);
+    const line = fields => JSON.stringify({ id: request.id, ...fields }) + "\n";
+    const first = line({ offset: 0, noteBatch: [{ id: "a" }] });
+    const last = () => line({ field: "data", noteCount: 2, result: { data: { notes: [] } } });
+    output(first.slice(0, 10));
+    output(first.slice(10) + line({ offset: 1, noteBatch: [{ id: "b" }] }) + last());
+    assert.deepEqual((await open).data.notes.map(n => n.id), ["a", "b"]);
+    const broken = client.request("storage.open");
+    output(last());
+    await assert.rejects(broken, /Incomplete Vault snapshot/);
+    client.dispose();
+}
 function memoryStore(initial) {
     let value = initial;
     const listeners = new Set();
@@ -405,9 +869,12 @@ try {
         opened = null;
         await storage.start();
         assert.equal(opened.apiKey, "test-key");
+        storage.setOpenRouterDiagnostics(true);
         await storage.applyStorage({ vaultPath, embeddingProvider: "local" });
         assert.equal(opened.apiKey, undefined);
         assert.equal(opened.embeddingProvider, "local");
+        assert.equal(settings.Get().openRouterDiagnostics, true);
+        assert.equal(storage.notes.IndexTarget().diagnostics, true);
     }
     const check = await vaultStorage.checkStorage({ vaultPath, tasksPath, indexPath });
     assert.equal(check.ok, true);

@@ -1,9 +1,40 @@
 import { expect, test } from "bun:test";
-import { configureEmbeddings, embedDocuments, embedQuery, modelInfo, QWEN } from "../src/embed";
+import { configureEmbeddings, embedDocuments, embedQuery, modelInfo, openRouterVectors, QWEN } from "../src/embed";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { dbDir, setIndexConfig, closeIndexConnections, syncNotes, searchNotes, overview, status as indexStatus } from "../src/store";
+
+test("OpenRouter diagnostics report batch timing without logging note text or credentials", async () => {
+    const secret = "sk-or-v1-abcdefghijklmnopqrstuvwxyz123456";
+    const noteText = "private note contents";
+    const send = async () => {
+        const cause = Object.assign(new Error("ECONNRESET https://example.test/?key=private"), { code: "ECONNRESET" });
+        throw Object.assign(new TypeError("fetch failed " + secret + " " + noteText), { cause });
+    };
+
+    try {
+        await openRouterVectors([noteText], secret, send as typeof fetch, true, { completed: 16, total: 90 });
+        throw new Error("Expected the mocked request to fail.");
+    } catch (error: any) {
+        expect(error.diagnostic).toMatchObject({
+            batch: 1, totalBatches: 1, inputCount: 1, completedBeforeBatch: 16, totalInputs: 90,
+            errorCode: "ECONNRESET", causeCode: "ECONNRESET",
+        });
+        expect(error.diagnostic.elapsedMs).toBeGreaterThanOrEqual(0);
+        expect(JSON.stringify(error.diagnostic)).not.toContain(secret);
+        expect(JSON.stringify(error.diagnostic)).not.toContain(noteText);
+        expect(JSON.stringify(error.diagnostic)).not.toContain("example.test");
+    }
+
+    try {
+        await openRouterVectors([noteText], secret, (async () => new Response("private response", { status: 429 })) as typeof fetch, true);
+        throw new Error("Expected the mocked HTTP response to fail.");
+    } catch (error: any) {
+        expect(error.diagnostic).toMatchObject({ stage: "http", status: 429, inputCount: 1 });
+        expect(JSON.stringify(error.diagnostic)).not.toContain("private response");
+    }
+});
 
 test("OpenRouter uses only Qwen3-Embedding-8B and preserves the local index", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "kvasir-router-"));

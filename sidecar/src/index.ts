@@ -55,13 +55,13 @@ async function dispatch(method: string, params: any) {
                 }
             }
             return await withIndexLock(dbDir(), () => method === "reindex" || method === "rebuild" || method === "regenerate"
-                ? reindexNotes(params?.notes || [], progress, { scopeKeys, forceEmbeddings: method === "regenerate" })
-                : syncNotes(params?.notes || [], params?.force === true, { ...params, scopeKeys, progress }));
+                ? reindexNotes(params?.notes || [], progress, { scopeKeys, forceEmbeddings: method === "regenerate", diagnostics: params?.target?.diagnostics === true })
+                : syncNotes(params?.notes || [], params?.force === true, { ...params, scopeKeys, progress, diagnostics: params?.target?.diagnostics === true }));
         } finally {
             progress({ finished: true });
         }
     }
-    if (method === "search") return searchNotes(params || {});
+    if (method === "search") return searchNotes({ ...params, diagnostics: params?.target?.diagnostics === true });
     if (method === "overview") return overview(params || {});
     if (method === "storage.defaults") return storageDefaults();
     if (method === "storage.check") return checkStorage(params || {});
@@ -144,8 +144,25 @@ rl.on("line", (line) => {
             }
             const result = await dispatch(method, params);
             const extra = result && typeof result === "object" && !Array.isArray(result) ? { ...result, indexing: indexing > 0 } : { result };
-            write({ id, result: extra });
+            // Only clients advertising support can receive a multi-line snapshot.
+            const field = method === "storage.open" || method === "storage.bindings" ? "data"
+                : method === "storage.changes" ? (extra.reset ? "snapshot" : "changes") : null;
+            const notes = field && extra[field]?.notes;
+            if (request.streamNotes && field && Array.isArray(notes) && notes.length) {
+                let start = 0, size = 0;
+                for (let i = 0; i < notes.length; i++) {
+                    size += notes[i].body?.length || 0;
+                    if (size < 64000 && i - start < 31 && i + 1 < notes.length) continue;
+                    write({ id, offset: start, noteBatch: notes.slice(start, i + 1) });
+                    start = i + 1;
+                    size = 0;
+                }
+                write({ id, field, noteCount: notes.length, result: { ...extra, [field]: { ...extra[field], notes: [] } } });
+            } else write({ id, result: extra });
         } catch (error: any) {
+            if (params?.target?.diagnostics === true && error?.diagnostic) {
+                log("OpenRouter diagnostics", { method, ...error.diagnostic });
+            }
             const payload: any = { id, error: String(error?.message || error), code: error?.code || "ERROR" };
             if (error?.details !== undefined) payload.details = error.details;
             write(payload);

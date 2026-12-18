@@ -65,21 +65,48 @@ export function redactSecrets(input: string): string {
     return text;
 }
 
-export async function openRouterVectors(input: string[], key: string, send = fetch): Promise<number[][]> {
+export async function openRouterVectors(input: string[], key: string, send = fetch, diagnostics = false, progress?: { completed: number; total: number }): Promise<number[][]> {
     if (!key || /\s/.test(key)) throw new Error("Enter a valid OpenRouter API key.");
     const safeInput = input.map((item) => redactSecrets(String(item ?? "")));
     const vectors: number[][] = [];
     for (let i = 0; i < safeInput.length; i += 16) {
         const batch = safeInput.slice(i, i + 16);
+        const startedAt = Date.now();
+        const requestInfo = {
+            batch: Math.floor(i / 16) + 1,
+            totalBatches: Math.ceil(safeInput.length / 16),
+            inputCount: batch.length,
+            inputChars: batch.reduce((sum, item) => sum + item.length, 0),
+            ...(progress ? { completedBeforeBatch: progress.completed, totalInputs: progress.total } : {}),
+        };
         const response = await send("https://openrouter.ai/api/v1/embeddings", {
             method: "POST", redirect: "error", signal: AbortSignal.timeout(30000),
             headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
             body: JSON.stringify({ model: QWEN, input: batch, encoding_format: "float" }),
-        }).catch(() => { throw new Error("OpenRouter request failed. Check your connection and retry."); });
+        }).catch((error: any) => {
+            if (!diagnostics) throw new Error("OpenRouter request failed. Check your connection and retry.");
+            const cause = error?.cause;
+            const safe = (value: unknown) => redactSecrets(String(value || "")).replace(/https?:\/\/\S+/gi, "[URL]").slice(0, 200);
+            const detail = {
+                ...requestInfo,
+                elapsedMs: Date.now() - startedAt,
+                errorName: safe(error?.name || "Error"),
+                errorCode: safe(cause?.code || error?.code),
+                causeName: safe(cause?.name),
+                causeCode: safe(cause?.code),
+                cause: safe(cause?.message || error?.message || "Unknown transport error"),
+            };
+            const message = [detail.errorName, detail.errorCode, detail.cause].filter(Boolean).join(" · ");
+            const failure: any = new Error("OpenRouter request failed: " + message);
+            failure.diagnostic = detail;
+            throw failure;
+        });
         if (!response.ok) {
             const hint = response.status === 401 ? "Check your API key." : response.status === 402 ? "Check your credits."
                 : response.status === 429 ? "Rate limit reached. Try again later." : "Embedding request failed.";
-            throw new Error("OpenRouter " + response.status + ": " + hint);
+            const failure: any = new Error("OpenRouter " + response.status + ": " + hint);
+            if (diagnostics) failure.diagnostic = { ...requestInfo, elapsedMs: Date.now() - startedAt, stage: "http", status: response.status };
+            throw failure;
         }
         const result: any = await response.json().catch(() => null);
         if (!result) throw new Error("OpenRouter returned an empty or invalid JSON response.");
@@ -186,18 +213,18 @@ async function runBatch(strings: string[]): Promise<number[][]> {
     return result;
 }
 
-export async function embedQuery(text: string): Promise<number[]> {
+export async function embedQuery(text: string, diagnostics = false): Promise<number[]> {
     if (routerKey !== null) {
         const query = "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery: " + text;
-        return (await openRouterVectors([query], routerKey))[0];
+        return (await openRouterVectors([query], routerKey, fetch, diagnostics))[0];
     }
     const [vector] = await runBatch([QUERY_PREFIX + String(text || "")]);
     return vector;
 }
 
-export async function embedDocuments(items: { text: string; title?: string }[]): Promise<number[][]> {
+export async function embedDocuments(items: { text: string; title?: string }[], diagnostics = false, progress?: { completed: number; total: number }): Promise<number[][]> {
     if (!items.length) return [];
-    if (routerKey !== null) return openRouterVectors(items.map(item => item.title ? item.title + "\n" + item.text : item.text), routerKey);
+    if (routerKey !== null) return openRouterVectors(items.map(item => item.title ? item.title + "\n" + item.text : item.text), routerKey, fetch, diagnostics, progress);
     const strings = items.map((item) => {
         const title = String(item.title || "").trim();
         const prefix = title ? "title: " + title + " | text: " : DOC_PREFIX;

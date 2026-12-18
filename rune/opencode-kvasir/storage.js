@@ -13,6 +13,7 @@ function normalizeSettings(raw) {
         version: 2,
         mode: "vault",
         agentTools: value.agentTools !== false,
+        openRouterDiagnostics: value.openRouterDiagnostics === true,
         bindings: value.bindings && typeof value.bindings === "object" ? { ...value.bindings } : {},
     };
 }
@@ -101,11 +102,16 @@ function createNotesStorage(ctx, stores = {}) {
     const notesFacade = {
         Get: () => vaultData,
         IndexVersion: () => activeVaultId + ":" + lastRevision,
-        IndexTarget: () => ({ vaultId: activeVaultId, provider: settings.embeddingProvider }),
+        IndexTarget: () => ({ vaultId: activeVaultId, provider: settings.embeddingProvider, diagnostics: settings.openRouterDiagnostics }),
         Set: () => { throw new Error("Direct Store writes are disabled; use storage operations."); },
         Version: () => localVersion,
         Changed: { Connect: subscribe },
     };
+
+    function setOpenRouterDiagnostics(enabled) {
+        persistSettings({ ...settings, openRouterDiagnostics: enabled === true });
+        fire();
+    }
 
     function persistSettings(next) {
         if (settings.mode !== next.mode || settings.vaultId !== next.vaultId) chunkReads.clear();
@@ -356,6 +362,7 @@ function createNotesStorage(ctx, stores = {}) {
             tasksPath: targetTasksPath,
             indexPath: targetIndexPath,
             embeddingProvider: normalized.embeddingProvider,
+            openRouterDiagnostics: settings.openRouterDiagnostics === true,
             bindings: normalized.bindings || settings.bindings || {},
         };
         const clientHandle = getClient();
@@ -1196,6 +1203,7 @@ function createNotesStorage(ctx, stores = {}) {
         listDrafts,
         clearDraft,
         applyStorage,
+        setOpenRouterDiagnostics,
         bindProjects,
         ensureProject,
         rescan,

@@ -315,6 +315,7 @@ function registerKvasirTools(ctx, stores) {
         const fail = (error) => { report(null, error); throw error; };
         let result;
         try {
+            if (name !== "screenshot") await stores.ensureStorage?.();
             if (name !== "screenshot" && name !== "index_status") await storage.ready();
             if (name === "screenshot") {
                 result = screenshot(ctx);

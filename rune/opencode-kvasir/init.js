@@ -9,7 +9,7 @@ const { createNotesStorage, readTtl } = require("./storage");
 const { createCanvas, canvasIdentity } = require("./canvas");
 const { screenshot } = require("./screenshot");
 const createDbView = require("./db-view");
-const { linkId, parseGraph, repel, attractGroups, graphClusters, graphPosition, graphPositions, graphNodeRadius, resolveWiki, collectLinks, linkifyNotes } = require("./graph");
+const { linkId, createLinkCache, graphNotes, graphPages, runSlices, parseGraphSteps, graphHit, graphNeighborhood, graphLabelSpace, graphActivity, beginGraphPull, stepGraphPull, repelSteps, clusterLayoutSteps, graphCollisionSteps, attractGroups, graphClustersSteps, graphPosition, graphPositions, graphSpawnPositionsSteps, graphNodeRadius, resolveWiki, collectLinksSteps, linkifyNotes } = require("./graph");
 
 const button = (text, onPress, props) => ui.button({ text, onPress, size: "small", ...props });
 const weak = (text) => ui.text(text, { size: 12, color: "text-weak" });
@@ -106,21 +106,34 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     let kanbanSnapClock;
     let kanbanLayoutLockUntil = 0;
     let graphSimNodes = [];
-    let graphSimEdges = [];
+    let activity;
     let graphSimMap = new Map();
     let graphSimDegrees = new Map();
-    let graphSignature = "";
     let graphLayoutScope = null;
     let graphActive = false;
-    let graphNeedsSettle = false;
-    let graphParseCache = null;
+    // Graph links are scoped; the note panel resolves backlinks across the entire vault.
+    const graphLinks = createLinkCache();
+    const panelLinks = createLinkCache();
+    let graphBuild;
+    let graphFrame = 0;
+    let linkBuild;
+    let linkRevision = 0;
+    let disposed = false;
+    ctx.Disposing.Connect(() => { disposed = true; });
     let graphHeat = 0;
     let graphClock;
+    let graphPanPending = false;
     let graphDrag = null;
     let graphPanDrag = null;
     let graphZoom = 1;
     let graphPanX = 0;
     let graphPanY = 0;
+    let graphHover = null;
+    let graphDepth = 1;
+    let graphColors = false;
+    let graphTextFade = 0.9;
+    let graphSpring = 1;
+    let graphDistance = 122;
     let graphShowLabels = true;
     let graphShowGhosts = true;
     let graphShowArrows = false;
@@ -128,9 +141,9 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     let graphSettingsOpen = false;
     let graphGravity = 6;
     let graphRepulsion = 15;
-    let graphNodeSize = 7;
-    let graphNodeDegreeSize = 1.6;
-    let graphEdgeOpacity = 0.8;
+    let graphNodeSize = 5;
+    let graphNodeDegreeSize = 1.2;
+    let graphEdgeOpacity = 0.65;
     let graphGroupColor = "accent";
     let graphSurfaceId;
     let graphViewport = { width: 320, height: 400 };
@@ -150,8 +163,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     let moveFlight = null;
     const moveFlights = [];
     let moveFlightClock;
-    const readTaskNumbers = () => kanbanNumbers(notes.Get(), storage.status().vaultId, stores.taskNumbers);
-    let taskNumbers = readTaskNumbers();
+    let taskNumbers;
     let previousNotes = notes.Get().notes;
     let previousById = new Map(previousNotes.map((item) => [item.id, item]));
     let editorNote;
@@ -349,7 +361,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
                     button("×", toggle, { label: "Закрыть историю", variant: "ghost" }),
                 ]),
                 ui.divider(),
-                ...(indexProgress ? [dbView.renderIndexProgress(indexProgress)] : []),
+                ...(indexProgress ? [dbView().renderIndexProgress(indexProgress)] : []),
                 ui.col({ key: "history", w: "full", minH: 0, maxH: Math.max(24, Math.min(260, height - (indexProgress ? 150 : 84))), scrollY: true, gap: 6 },
                     notices.length ? notices.map((item) => {
                         const open = expandedNotice === item.id;
@@ -382,7 +394,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
             return ui.col({ ...panel, gap: 6, pad: 8 }, [
                 ui.row({ align: "center", w: "full", gap: 6 }, [
                     historyButton,
-                    ui.col({ grow: 1, minW: 0 }, [dbView.renderIndexProgress(indexProgress)]),
+                    ui.col({ grow: 1, minW: 0 }, [dbView().renderIndexProgress(indexProgress)]),
                 ]),
                 ...(toast ? [ui.row({ align: "center", w: "full", gap: 6 }, toastItems)] : []),
             ]);
@@ -394,7 +406,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     }
 
     let lastStorageIssue = "";
-    registerKvasirTools(ctx, { ...stores, notes, toolsEnabled, embeddings, storage, onTool });
+    registerKvasirTools(ctx, { ...stores, notes, toolsEnabled, embeddings, storage, onTool, ensureStorage });
     storage.subscribe(() => {
         storageTick.Fire();
         const info = storage.statusInfo();
@@ -422,10 +434,24 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         indexProgress = null;
         changed.Fire();
     });
-    void storage.start().then(async () => {
-        try { changed.Fire(); storageTick.Fire(); } catch {}
-        await recoverUnsavedDrafts();
-    }).catch(() => {});
+    let startup;
+    let draftsChecked = false;
+    function ensureStorage() {
+        // Defer until after the first paint and share the opening request with tools and deep links.
+        if (!startup) startup = (async () => {
+            await task.wait(0.001);
+            if (!disposed) await storage.start();
+        })().catch(showStorageError);
+        return startup;
+    }
+
+    function openWorkspace() {
+        if (draftsChecked) return;
+        draftsChecked = true;
+        ensureStorage().then(() => {
+            if (!disposed) return recoverUnsavedDrafts();
+        }).catch(showStorageError);
+    }
 
     for (const [editor, hasSelection, write] of [
         [noteTitle, () => !!noteId, writeNote],
@@ -450,10 +476,17 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     sourceSearch.Changed.Connect(() => changed.Fire());
     notes.Changed.Connect(() => {
         const currentNotes = notes.Get().notes;
-        taskNumbers = readTaskNumbers();
+        taskNumbers = null;
         boardLayout = null;
         scopeOptions = null;
-        graphParseCache = null;
+        // Read highlights replace records too, but do not change links or layout.
+        if (currentNotes !== previousNotes && (currentNotes.length !== previousNotes.length || currentNotes.some((item, i) => {
+            const old = previousNotes[i];
+            return item !== old && (item.id !== old.id || item.body !== old.body || item.title !== old.title
+                || item.path !== old.path || item.project !== old.project || item.deletedAt !== old.deletedAt
+                || item.isNote !== old.isNote || item.isTask !== old.isTask || item.contentHash !== old.contentHash
+                || item.aliases !== old.aliases && JSON.stringify(item.aliases) !== JSON.stringify(old.aliases));
+        }))) linkRevision++;
         const nextById = new Map(currentNotes.map((item) => [item.id, item]));
         for (const id of noteSearchCache.keys()) if (!nextById.has(id)) noteSearchCache.delete(id);
         for (const id of cardCache.keys()) if (!nextById.has(id)) cardCache.delete(id);
@@ -1350,7 +1383,9 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         if (next === view || (next !== "notes" && next !== "board" && next !== "sources" && next !== "graph" && next !== "db")) return;
         if (view === "graph" && next !== "graph") {
             saveGraphLayout();
+            cancelGraphDrag();
             graphActive = false;
+            if (!graphBuild?.result) graphBuild = null;
         }
         if (view === "board") {
             stopScheduleMotion();
@@ -1391,7 +1426,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
 
     async function loadDbOverview(offset = 0, focusChunk, live = false) {
         const request = ++dbRequest;
-        if (!live && (focusChunk || dbOverview?.scope !== (activeScope() || "global"))) dbView.clearSearch();
+        if (!live && (focusChunk || dbOverview?.scope !== (activeScope() || "global"))) dbView().clearSearch();
         if (focusChunk && !live) dbOverview = null;
         dbOverviewLoading = true;
         dbOverviewError = "";
@@ -1451,7 +1486,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
                     `Index check: ${result.missing.length} missing, ${result.changed.length} changed, ${result.stale.length} stale.`);
             } else if (action === "rebuild") await embeddings.rebuild(options);
             else await embeddings.regenerate(options);
-            if (action !== "verify") dbView.clearSearch();
+            if (action !== "verify") dbView().clearSearch();
             if (action !== "verify") notify("success", action === "sync" ? "Index sync complete." : action === "rebuild" ? "Index rebuilt with vector reuse." : "Embeddings regenerated.");
             await loadDbOverview();
         } catch (error) {
@@ -1474,16 +1509,20 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     }
 
     let canvasFocus = false;
-    const renderCanvas = createCanvas({
-        ui, button, Dialog, Images, Theme, System, editor: ctx.CreateEditor(), storage, changed, renderKanban, surfaceImage: graphSurfaceImage, openNote, readOverlay, toolOverlay, showStorageError,
-        lineActivity(id) {
-            const readAt = toolReads.get("canvas:" + id);
-            if (!readAt) return;
-            const fade = readFade({ readAt });
-            if (fade) return { fade, phase: App.ReducedMotion() ? 0.5 : readPhase };
-        },
-        reduced: () => App.ReducedMotion(), toggleFocus: () => { canvasFocus = !canvasFocus; changed.Fire(); },
-    });
+    let canvasView;
+    const renderCanvas = (...args) => {
+        if (!canvasView) canvasView = createCanvas({
+            ui, button, Dialog, Images, Theme, System, editor: ctx.CreateEditor(), storage, changed, renderKanban, surfaceImage: graphSurfaceImage, openNote, readOverlay, toolOverlay, showStorageError,
+            lineActivity(id) {
+                const readAt = toolReads.get("canvas:" + id);
+                if (!readAt) return;
+                const fade = readFade({ readAt });
+                if (fade) return { fade, phase: App.ReducedMotion() ? 0.5 : readPhase };
+            },
+            reduced: () => App.ReducedMotion(), toggleFocus: () => { canvasFocus = !canvasFocus; changed.Fire(); },
+        });
+        return canvasView(...args);
+    };
 
     function setBoardMode(next) {
         if (next === boardMode || !["kanban", "table", "roadmap", "calendar", "canvas"].includes(next)) return;
@@ -2165,7 +2204,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         return [
             ...(preview ? [ui.box({ pin: { left: 12, top: 38 }, w: 17, h: 17, radius: 9, border: "text-weak", borderWidth: 1.5 })] : []),
             badges([
-                ui.text(taskNumbers.get(id) || id, {
+                ui.text(taskNumber(note), {
                     size: 11, color: "text-weak", tabular: true, truncate: true, minW: 0, help: id,
                 }),
                 ...(fade > 0 ? [ui.box({ key: "read-dot-" + note.id, w: 5, h: 5, radius: 3, fill: "accent", opacity: fade })] : []),
@@ -3254,6 +3293,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
 
     function taskNumber(note) {
         const id = String(note.taskId || note.id);
+        if (!taskNumbers) taskNumbers = kanbanNumbers(notes.Get(), storage.status().vaultId, stores.taskNumbers);
         return taskNumbers.get(id) || id;
     }
 
@@ -4223,8 +4263,19 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     }
 
     function noteLinkInfo(note) {
-        try { return collectLinks(notes.Get().notes || [], note, "*"); }
-        catch { return { outgoing: [], backlinks: [], ambiguous: [] }; }
+        if (linkBuild?.id !== note.id || linkBuild.revision !== linkRevision) {
+            const job = linkBuild = { id: note.id, revision: linkRevision };
+            task.spawn(async () => {
+                await task.wait(0.001);
+                const current = () => !disposed && job === linkBuild && job.revision === linkRevision;
+                try {
+                    job.result = await runSlices(collectLinksSteps(notes.Get().notes, note, "*", panelLinks),
+                        () => task.wait(0.001), current);
+                } catch (error) { job.error = String(error.message || error); }
+                if (current()) changed.Fire();
+            });
+        }
+        return linkBuild.result;
     }
 
     async function addNoteLink(note) {
@@ -4552,6 +4603,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
             )] : [weak("No sources yet. Add file paths or URLs in Sources.")]),
             ...(() => {
                 const links = noteLinkInfo(note);
+                if (!links) return [weak(linkBuild.error || "Загрузка связей…")];
                 return [
                     ui.divider(),
                     ui.row({ align: "center", gap: 6, w: "full", wrap: true }, [
@@ -4892,10 +4944,10 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
 
     function graphForces() {
         return {
+            distance: graphDistance,
             center: graphGravity * 0.00058,
             repel: graphRepulsion * 213,
             link: 0.016,
-            distance: 122,
             damping: 0.83,
             cooling: 0.975,
             coolingMin: 0.002,
@@ -4914,9 +4966,16 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
 
     function saveGraphLayout() {
         if (!graphLayoutScope || !graphSimMap.size) return;
-        const positions = graphPositions(graphSimMap.values());
         const layouts = graphLayouts.Get();
-        if (JSON.stringify(layouts?.[graphLayoutScope]) === JSON.stringify(positions)) return;
+        const saved = layouts?.[graphLayoutScope];
+        if (saved && Object.keys(saved).length === graphSimMap.size) {
+            let unchanged = true;
+            for (const { id, x, y } of graphSimMap.values()) {
+                if (saved[id]?.x !== x || saved[id]?.y !== y) { unchanged = false; break; }
+            }
+            if (unchanged) return;
+        }
+        const positions = graphPositions(graphSimMap.values());
         graphLayouts.Set({ ...(layouts && typeof layouts === "object" ? layouts : {}), [graphLayoutScope]: positions });
     }
 
@@ -4942,117 +5001,111 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         setGraphGroups(graphGroupsOf().filter((group) => group.id !== id));
     }
 
-    function graphColors(graph, groups) {
-        const rules = groups.filter(g => typeof g?.query === "string" && g.query && typeof g.color === "string")
-            .map(g => ({ ...g, color: Theme.Resolve(g.color).slice(0, 7) }));
-        const key = JSON.stringify(rules);
-        if (graph.colorsKey !== key) {
-            const manual = new Map();
-            if (rules.length) for (const { note } of graph.nodeInfo.values()) {
-                if (!note) continue;
-                const text = noteHaystack(note);
-                const rule = rules.find(g => text.includes(g.query.toLowerCase()));
-                if (rule) manual.set(note.id, { id: "manual:" + (rule.id || rule.query), color: rule.color });
-            }
-            graph.clusters = graphClusters(graph, manual);
-            graph.colorsKey = key;
-        }
-        return graph.clusters;
-    }
-
-    function stepGraphGravity(delta) {
-        graphGravity = Math.max(0, Math.min(20, graphGravity + delta));
-        reheatGraph(1);
-        changed.Fire();
-    }
-
-    function stepGraphRepulsion(delta) {
-        graphRepulsion = Math.max(1, Math.min(40, graphRepulsion + delta));
-        reheatGraph(1);
-        changed.Fire();
-    }
-
-    function stepGraphNodeSize(delta) {
-        graphNodeSize = Math.max(4, Math.min(16, graphNodeSize + delta));
-        changed.Fire();
-    }
-
-    function stepGraphNodeDegreeSize(delta) {
-        graphNodeDegreeSize = Math.round(Math.max(0, Math.min(4, graphNodeDegreeSize + delta)) * 10) / 10;
-        changed.Fire();
-    }
-
-    function stepGraphEdgeOpacity(delta) {
-        graphEdgeOpacity = Math.round(Math.max(0, Math.min(1, graphEdgeOpacity + delta)) * 100) / 100;
-        changed.Fire();
+    function graphRules(data) {
+        return graphGroupsOf(data).filter(g => typeof g?.query === "string" && g.query && typeof g.color === "string")
+            .map(g => ({ id: g.id, query: g.query, color: Theme.Resolve(g.color).slice(0, 7) }));
     }
 
     function startGraphSim() {
+        if (graphPanPending && !graphActive) { graphPanPending = false; changed.Fire(); return; }
         if (graphClock) return;
         graphClock = task.spawn(async () => {
-            await task.wait(1 / 60);
-            while (graphHeat > 0.002 && graphSimNodes.length) {
-                const visible = view === "graph";
-                // A couple of physics steps per frame keeps the UI responsive even for large graphs.
-                const budget = visible ? 2 : 4;
-                for (let step = 0; step < budget && graphHeat > 0.002; step++) stepGraphSim();
-                if (visible) changed.Fire();
-                await task.wait(visible && !App.ReducedMotion() ? 1 / 30 : 1 / 60);
+            await task.wait();
+            let last = Date.now();
+            let simulated = false;
+            while ((graphHeat > 0.002 || graphPanPending) && graphSimNodes.length) {
+                graphPanPending = false;
+                if (disposed || view !== "graph" || !graphActive || !readPanelVisible()) {
+                    graphClock = undefined;
+                    return; // renderGraph resumes from the current heat when the panel reopens.
+                }
+                const nodes = graphSimNodes;
+                const current = () => !disposed && graphActive && view === "graph" && nodes === graphSimNodes;
+                const now = Date.now();
+                const dt = Math.max(0.25, Math.min(1.5, (now - last) * 0.06));
+                last = now;
+                if (graphHeat > 0.002) {
+                    simulated = true;
+                    await runSlices(stepGraphSim(dt), () => task.wait(), current, undefined, 4096);
+                }
+                if (!current()) continue;
+                changed.Fire();
+                await task.wait();
             }
-            saveGraphLayout();
+            if (simulated) saveGraphLayout();
             graphClock = undefined;
-            if (view === "graph") changed.Fire();
         });
     }
 
-    function stepGraphSim() {
-        const nodes = graphSimNodes;
+    function* stepGraphSim(dt = 1) {
+        const drag = graphPointerDrag || graphDrag;
+        if (drag?.pending) applyGraphDrag(drag, graphSimMap.get(drag.id));
+        const { active, wakeNear, settle, sleep, pull } = activity;
         const forces = graphForces();
+        if (pull) {
+            const moving = yield* stepGraphPull(activity, graphSimMap, graphSimDegrees, forces, graphSpring, dt, graphZoom);
+            if (activity.pull !== pull || drag?.pending || (drag?.id && drag !== (graphPointerDrag || graphDrag))) return;
+            graphHeat = moving ? Math.max(0, graphHeat - 0.002 * dt) : 0;
+            if (graphHeat <= 0.002) {
+                for (const node of active) if (!node.fixed) sleep(node);
+                const root = graphSimMap.get(pull.id);
+                if (!root.fixed) {
+                    // Future layout changes should attract the cluster to its new center.
+                    if (root.home && graphSimNodes.length === graphSimMap.size) {
+                        let x = 0, y = 0, count = 0;
+                        for (const node of graphSimNodes) if (node.home === root.home) {
+                            x += node.x;
+                            y += node.y;
+                            count++;
+                        }
+                        root.home.x = x / count;
+                        root.home.y = y / count;
+                    }
+                    activity.pull = null;
+                }
+            }
+            return;
+        }
+        const nodes = [...active];
         const alpha = Math.max(0.1, graphHeat);
+        const clouds = activity.clouds;
+        activity.balance(graphSimMap, alpha);
         for (const node of nodes) {
             if (node.fixed) { node.vx = 0; node.vy = 0; continue; }
-            node.vx -= node.x * forces.center * alpha;
-            node.vy -= node.y * forces.center * alpha;
+            if (node.links.length === 1 && clouds.has(node.links[0].otherId)) continue;
+            const dx = node.x - (node.home?.x || 0);
+            const dy = node.y - (node.home?.y || 0);
+            const distance = node.home ? Math.hypot(dx, dy) : 0;
+            const boundary = node.home && distance > node.home.radius
+                ? 0.06 * (1 - node.home.radius / distance) : 0;
+            node.vx -= dx * (forces.center + boundary) * alpha;
+            node.vy -= dy * (forces.center + boundary) * alpha;
         }
-        repel(nodes, forces.repel, alpha);
-        attractGroups(nodes, 0.004, alpha);
-        for (const edge of graphSimEdges) {
-            const a = graphSimMap.get(edge.from);
-            const b = graphSimMap.get(edge.to);
-            if (!a || !b) continue;
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
-            const dist = Math.hypot(dx, dy) + 0.01;
-            const da = graphSimDegrees.get(a.id) || 1;
-            const db = graphSimDegrees.get(b.id) || 1;
-            const maxDegree = Math.max(da, db);
-            const target = forces.distance + Math.min(forces.distanceDegreeLimit, Math.max(0, maxDegree - 1) * forces.distanceDegreeStep);
-            const linkScale = 1 / Math.pow(maxDegree, forces.linkDegreePower);
-            const force = (dist - target) * forces.link * linkScale * alpha;
-            const ox = dx / dist * force;
-            const oy = dy / dist * force;
-            if (!a.fixed) { a.vx += ox; a.vy += oy; }
-            if (!b.fixed) { b.vx -= ox; b.vy -= oy; }
-        }
-        // Soft collision keeps nodes readable, especially around high-degree hubs.
-        if (nodes.length <= 320) {
-            for (let i = 0; i < nodes.length; i++) {
-                const na = nodes[i];
-                const da = graphSimDegrees.get(na.id) || 1;
-                for (let j = i + 1; j < nodes.length; j++) {
-                    const nb = nodes[j];
-                    const db = graphSimDegrees.get(nb.id) || 1;
-                    let dx = nb.x - na.x;
-                    let dy = nb.y - na.y;
-                    let dist = Math.hypot(dx, dy);
-                    const minDist = forces.collision + Math.min(10, (da + db) * 0.8);
-                    if (dist >= minDist) continue;
-                    if (dist < 0.01) { dx = (i - j) || 0.1; dy = 0.1; dist = Math.hypot(dx, dy); }
-                    const push = (minDist - dist) * 0.5 * alpha * forces.collisionStrength;
-                    const ux = dx / dist;
-                    const uy = dy / dist;
-                    if (!na.fixed) { na.vx -= ux * push; na.vy -= uy * push; }
-                    if (!nb.fixed) { nb.vx += ux * push; nb.vy += uy * push; }
+        yield* repelSteps(nodes, forces.repel, alpha, graphSimDegrees, forces);
+        if (!clouds.size && !nodes[0]?.home) attractGroups(nodes, 0.004, alpha);
+        for (const a of nodes) {
+            yield;
+            if (a.fixed) continue;
+            for (const { otherId, target, spring } of a.links) {
+                const b = graphSimMap.get(otherId);
+                // Apply the spring once when both endpoints are awake.
+                const mutual = !b.fixed && !b.sleepCell;
+                if (mutual && a.id > b.id) continue;
+                const dx = b.x - a.x;
+                const dy = b.y - a.y;
+                const dist = Math.sqrt(dx * dx + dy * dy) + 0.01;
+                let tension = (dist - graphDistance - target) * spring * graphSpring;
+                if (clouds.has(b.id)) {
+                    const reach = graphDistance + 38 * Math.sqrt(b.links.length);
+                    tension += Math.max(0, dist - reach) * 0.022 * graphSpring;
+                    tension -= Math.max(0, forces.collision + 10 - dist) * 0.7;
+                }
+                const force = tension * alpha / dist;
+                a.vx += dx * force;
+                a.vy += dy * force;
+                if (mutual) {
+                    b.vx -= dx * force;
+                    b.vy -= dy * force;
                 }
             }
         }
@@ -5064,12 +5117,28 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
             node.x += node.vx;
             node.y += node.vy;
             motion += Math.abs(node.vx) + Math.abs(node.vy);
+            if (!node.still) wakeNear(node, 48);
+            settle(node);
         }
         graphHeat = Math.max(0, graphHeat * forces.cooling - forces.coolingMin);
-        if (motion < forces.motionEpsilon && !graphDrag) graphHeat = 0;
+        if (!active.size || (motion < forces.motionEpsilon && !graphDrag && !graphPointerDrag)) graphHeat = 0;
+        if (graphHeat <= 0.002) {
+            for (const node of active) sleep(node);
+            clouds.clear();
+        }
     }
 
-    function reheatGraph(amount = 0.85) {
+    function reheatGraph(amount, node) {
+        if (!activity || !graphActive) return;
+        if (node) {
+            if (!node.links) return;
+            activity.wake(node);
+            activity.wakeNear(node, 40);
+        } else {
+            activity.pull = null;
+            activity.clouds.clear();
+            for (const item of graphSimNodes) activity.wake(item);
+        }
         graphHeat = Math.max(graphHeat, amount);
         startGraphSim();
     }
@@ -5085,22 +5154,66 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         return graphSurfaceId;
     }
 
-    function graphPointerDown(event) {
-        if (event.button !== "left" && event.button !== "middle") return;
-        let hit = null;
-        let best = Infinity;
-        for (const node of graphNodeHits) {
-            const dist = Math.hypot(event.x - node.x, event.y - node.y);
-            if (dist <= node.radius && dist < best) {
-                best = dist;
-                hit = node;
-            }
+    function cancelGraphDrag() {
+        const drag = graphDrag || graphPointerDrag;
+        if (activity?.pull && drag?.id === activity.pull.id) activity.pull = null;
+        const node = graphSimMap.get(drag?.id);
+        if (node) node.fixed = false;
+        graphDrag = graphPointerDrag = null;
+    }
+
+    function moveGraphDrag(drag, node, dx, dy) {
+        if (drag.x === undefined) {
+            drag.x = node.x;
+            drag.y = node.y;
+            beginGraphPull(node, activity, graphSimMap);
         }
-        if (hit && !hit.missing) {
+        const now = Date.now();
+        const elapsed = Math.max(1, now - (drag.time ?? now - 16));
+        const keep = 0.45 ** (elapsed / 16);
+        const scale = 16 * (1 - keep) / elapsed;
+        drag.vx = (drag.vx || 0) * keep + (dx - (drag.dx || 0)) * scale;
+        drag.vy = (drag.vy || 0) * keep + (dy - (drag.dy || 0)) * scale;
+        drag.time = now;
+        drag.dx = dx;
+        drag.dy = dy;
+        drag.pending = true;
+        graphHeat = Math.max(graphHeat, 0.55);
+        startGraphSim();
+    }
+
+    function applyGraphDrag(drag, node) {
+        drag.pending = false;
+        node.x = drag.x + drag.dx;
+        node.y = drag.y + drag.dy;
+        activity.wakeNear(node, 40);
+    }
+
+    function finishGraphDrag(drag, node) {
+        if (drag.pending) applyGraphDrag(drag, node);
+        // A paused pointer releases without a throw. Limit fast flicks in screen pixels.
+        const speed = Math.hypot(drag.vx, drag.vy);
+        const pixels = graphZoom * speed;
+        const throwSpeed = Math.min(10, Math.max(0, pixels - 2) * 0.45);
+        const scale = Math.max(0, 1 - (Date.now() - drag.time) / 80) * throwSpeed / (pixels || 1);
+        node.vx = drag.vx * scale;
+        node.vy = drag.vy * scale;
+        reheatGraph(0.35, node);
+    }
+
+    function graphPointerDown(event) {
+        if (graphPointerDrag || (event.button !== "left" && event.button !== "middle")) return;
+        graphHover = null;
+        const hit = graphHit(graphNodeHits, event.x, event.y);
+        if (hit && !hit.missing && event.button === "left") {
+            if (!graphActive) {
+                graphPointerDrag = { kind: "pan", previewId: hit.id, sx: event.x, sy: event.y, px: graphPanX, py: graphPanY, moved: false };
+                return;
+            }
             const node = graphSimMap.get(hit.id);
             if (node) {
                 node.fixed = true;
-                graphPointerDrag = { kind: "node", id: hit.id, sx: event.x, sy: event.y, nx: node.x, ny: node.y, moved: false };
+                graphPointerDrag = { kind: "node", id: hit.id, sx: event.x, sy: event.y, moved: false };
                 changed.Fire();
                 return;
             }
@@ -5112,7 +5225,15 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
 
     function graphPointerMove(event) {
         const drag = graphPointerDrag;
-        if (!drag) return;
+        if (!drag) {
+            if (!graphActive) return;
+            const id = event.inside === false ? null : graphHit(graphNodeHits, event.x, event.y)?.id ?? null;
+            if (graphHover !== id) {
+                graphHover = id;
+                changed.Fire();
+            }
+            return;
+        }
         const dx = event.x - drag.sx;
         const dy = event.y - drag.sy;
         if (!drag.moved && Math.hypot(dx, dy) < 3) return;
@@ -5120,90 +5241,69 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         if (drag.kind === "node") {
             const node = graphSimMap.get(drag.id);
             if (!node) return;
-            node.fixed = true;
-            node.x = drag.nx + dx / graphZoom;
-            node.y = drag.ny + dy / graphZoom;
-            node.vx = 0;
-            node.vy = 0;
-            reheatGraph(0.75);
+            moveGraphDrag(drag, node, dx / graphZoom, dy / graphZoom);
         } else {
             graphPanX = drag.px + dx;
             graphPanY = drag.py + dy;
+            graphPanPending = true;
+            startGraphSim();
         }
-        changed.Fire();
     }
 
     function graphPointerUp() {
         const drag = graphPointerDrag;
         graphPointerDrag = null;
         if (!drag) return;
+        if (drag.previewId && !drag.moved) return openNote(drag.previewId, "note");
         if (drag.kind === "node") {
             const node = graphSimMap.get(drag.id);
             if (node) node.fixed = false;
             if (!drag.moved) openNote(drag.id, "note");
-            else {
-                saveGraphLayout();
-                reheatGraph(0.65);
-            }
+            else if (node) finishGraphDrag(drag, node);
             changed.Fire();
         } else if (drag.moved) {
-            changed.Fire();
+            graphPanPending = true;
+            startGraphSim();
         }
     }
 
     function graphWheel(event) {
+        if (graphPointerDrag || graphDrag) return;
         const factor = Math.exp((event.dy || 0) * 0.0015);
         if (!Number.isFinite(factor) || factor === 1) return;
-        const oldZoom = graphZoom;
-        const nextZoom = Math.max(0.35, Math.min(3.2, Math.round(oldZoom * factor * 1000) / 1000));
-        if (nextZoom === oldZoom) return;
-        const view = graphViewport;
-        const wx = (event.x - (view.width / 2 + graphPanX)) / oldZoom;
-        const wy = (event.y - (view.height / 2 + graphPanY)) / oldZoom;
-        graphZoom = nextZoom;
-        graphPanX = event.x - view.width / 2 - wx * nextZoom;
-        graphPanY = event.y - view.height / 2 - wy * nextZoom;
-        changed.Fire();
+        zoomGraph(factor, event.x, event.y);
     }
 
     function graphNodeGesture(event, id) {
+        if (!graphActive) return;
         const node = graphSimMap.get(id);
         if (!node) return;
         if (event.phase === "down") {
             node.fixed = true;
-            graphDrag = { id, startX: node.x, startY: node.y, active: false };
+            graphDrag = { id, active: false };
             return;
         }
         if (!graphDrag || graphDrag.id !== id) return;
         if (event.phase === "up") {
-            const active = graphDrag.active;
+            const drag = graphDrag;
             graphDrag = null;
             node.fixed = false;
-            if (!active) openNote(id, "note");
-            else {
-                saveGraphLayout();
-                reheatGraph(0.65);
-            }
+            if (drag.active && event.cancelled) activity.pull = null;
+            else if (drag.active) finishGraphDrag(drag, node);
+            else if (!event.cancelled) openNote(id, "note");
             changed.Fire();
             return;
         }
         if (event.cancelled) {
-            if (graphDrag.active) saveGraphLayout();
-            graphDrag = null;
-            node.fixed = false;
+            cancelGraphDrag();
             changed.Fire();
             return;
         }
         const dx = (event.dx || 0) / graphZoom;
         const dy = (event.dy || 0) / graphZoom;
-        if (!graphDrag.active && Math.abs(dx) + Math.abs(dy) < 4) return;
+        if (!graphDrag.active && Math.hypot(dx, dy) * graphZoom < 3) return;
         graphDrag.active = true;
-        node.x = graphDrag.startX + dx;
-        node.y = graphDrag.startY + dy;
-        node.vx = 0;
-        node.vy = 0;
-        reheatGraph(0.75);
-        changed.Fire();
+        moveGraphDrag(graphDrag, node, dx, dy);
     }
 
     function graphPanGesture(event) {
@@ -5216,11 +5316,39 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         graphPanX = graphPanDrag.x + (event.dx || 0) - graphPanDrag.dx;
         graphPanY = graphPanDrag.y + (event.dy || 0) - graphPanDrag.dy;
         if (event.phase === "up") graphPanDrag = null;
+        graphPanPending = true;
+        startGraphSim();
+    }
+
+    function zoomGraph(factor, x = graphViewport.width / 2, y = graphViewport.height / 2) {
+        if (graphBuild) graphBuild.fitted = true;
+        const next = Math.max(0.04, Math.min(5, graphZoom * factor));
+        const ratio = next / graphZoom;
+        graphPanX += (x - graphViewport.width / 2 - graphPanX) * (1 - ratio);
+        graphPanY += (y - graphViewport.height / 2 - graphPanY) * (1 - ratio);
+        graphZoom = next;
+        graphHover = null;
         changed.Fire();
     }
 
-    function zoomGraph(delta) {
-        graphZoom = Math.max(0.45, Math.min(2.4, Math.round((graphZoom + delta) * 100) / 100));
+    function graphKey(event) {
+        if (event.mod || event.ctrl || event.alt) return;
+        const step = event.shift ? 160 : 48;
+        switch (event.key) {
+            case "ArrowUp": graphPanY += step; break;
+            case "ArrowDown": graphPanY -= step; break;
+            case "ArrowLeft": graphPanX += step; break;
+            case "ArrowRight": graphPanX -= step; break;
+            case "+": case "=": return zoomGraph(1.25);
+            case "-": case "_": return zoomGraph(0.8);
+            case "0": if (graphActive || graphBuild?.preview) fitGraph(graphViewport.width, graphViewport.height, graphBuild?.preview?.all); break;
+            case "Escape":
+                if (graphSettingsOpen) graphSettingsOpen = false;
+                else graphLocalOnly = false;
+                break;
+            default: return;
+        }
+        graphHover = null;
         changed.Fire();
     }
 
@@ -5245,75 +5373,79 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
 
     function renderGraphSettings() {
         const data = notes.Get();
+        function slider(label, value, min, max, step, set, physics = false) {
+            function update(input) {
+                const next = Math.max(min, Math.min(max, Math.round(input / step) * step));
+                set(next);
+                if (physics) reheatGraph(0.65);
+                changed.Fire();
+            }
+            return ui.col({ key: "graph-control-" + label, w: "full", gap: 2 }, [
+                ui.row({ align: "center", w: "full", gap: 4 }, [
+                    ui.text(label, { grow: 1, minW: 0, truncate: true, size: 12 }),
+                    button("−", () => update(value - step), { label: "Уменьшить: " + label, variant: "ghost" }),
+                    ui.text(String(+value.toFixed(2)), { w: 34, textAlign: "center", size: 11, tabular: true }),
+                    button("+", () => update(value + step), { label: "Увеличить: " + label, variant: "ghost" }),
+                ]),
+                ui.frame({
+                    direction: "box", w: "full", h: 14,
+                    onDrag: event => {
+                        if (!event.cancelled && Number.isFinite(event.fx)) update(min + event.fx * (max - min));
+                    },
+                }, [
+                    ui.box({ pin: { left: 0, right: 0, top: 5 }, h: 4, radius: 2, fill: "border-base" }, []),
+                    ui.box({ pin: { left: 0, top: 5 }, w: (value - min) / (max - min) * 100 + "%", h: 4, radius: 2, fill: "accent" }, []),
+                ]),
+            ]);
+        }
         return ui.col({
             key: "graph-settings-panel", w: "full", h: "full", minH: 0, scrollY: true, pad: 12, gap: 10,
         }, [
             ui.row({ align: "center", w: "full" }, [
-                ui.text("Graph settings", { size: 12, weight: "semibold", grow: 1, minW: 0, truncate: true }),
+                ui.text("Настройки графа", { size: 12, weight: "semibold", grow: 1, minW: 0, truncate: true }),
                 button("×", () => { graphSettingsOpen = false; changed.Fire(); }, { key: "close-graph-settings", label: "Close graph settings", variant: "ghost" }),
             ]),
             ui.checkbox({
-                text: "Labels", checked: graphShowLabels,
+                text: "Подписи", checked: graphShowLabels,
                 onChange: (event) => { graphShowLabels = !!event.checked; changed.Fire(); },
             }),
             ui.checkbox({
-                text: "Missing links", checked: graphShowGhosts,
+                text: "Несозданные заметки", checked: graphShowGhosts,
                 onChange: (event) => { graphShowGhosts = !!event.checked; changed.Fire(); },
             }),
             ui.checkbox({
-                text: "Arrows", checked: graphShowArrows,
+                text: "Стрелки", checked: graphShowArrows,
                 onChange: (event) => { graphShowArrows = !!event.checked; changed.Fire(); },
             }),
             ui.checkbox({
-                text: "Local graph", checked: graphLocalOnly,
-                onChange: (event) => { graphLocalOnly = !!event.checked; changed.Fire(); },
+                text: "Цвета кластеров", checked: graphColors,
+                onChange: event => { graphColors = !!event.checked; changed.Fire(); },
             }),
+            ...(graphLocalOnly ? [slider("Глубина", graphDepth, 1, 5, 1, v => graphDepth = v)] : []),
             ui.divider(),
-            ui.text("Appearance", { size: 10, color: "text-weaker", w: "full" }),
-            ui.row({ align: "center", gap: 4, w: "full" }, [
-                ui.text("Node radius", { size: 11, color: "text-base", grow: 1, minW: 0, truncate: true }),
-                button("−", () => stepGraphNodeSize(-1), { label: "Smaller nodes", variant: "ghost" }),
-                ui.text(graphNodeSize + "px", { size: 11, color: "text-weak", w: 30, tabular: true, textAlign: "center" }),
-                button("+", () => stepGraphNodeSize(1), { label: "Larger nodes", variant: "ghost" }),
-            ]),
-            ui.row({ align: "center", gap: 4, w: "full" }, [
-                ui.text("Growth per link", { size: 11, color: "text-base", grow: 1, minW: 0, truncate: true }),
-                button("−", () => stepGraphNodeDegreeSize(-0.2), { label: "Less growth per link", variant: "ghost" }),
-                ui.text(graphNodeDegreeSize.toFixed(1), { size: 11, color: "text-weak", w: 30, tabular: true, textAlign: "center" }),
-                button("+", () => stepGraphNodeDegreeSize(0.2), { label: "More growth per link", variant: "ghost" }),
-            ]),
-            ui.row({ align: "center", gap: 4, w: "full" }, [
-                ui.text("Arrow opacity", { size: 11, color: "text-base", grow: 1, minW: 0, truncate: true }),
-                button("−", () => stepGraphEdgeOpacity(-0.05), { label: "More transparent arrows", variant: "ghost" }),
-                ui.text(Math.round(graphEdgeOpacity * 100) + "%", { size: 11, color: "text-weak", w: 30, tabular: true, textAlign: "center" }),
-                button("+", () => stepGraphEdgeOpacity(0.05), { label: "Less transparent arrows", variant: "ghost" }),
-            ]),
+            ui.text("Отображение", { size: 12, weight: "semibold" }),
+            slider("Порог подписей", graphTextFade, 0, 2, 0.05, v => graphTextFade = v),
+            slider("Размер узлов", graphNodeSize, 2, 16, 1, v => graphNodeSize = v),
+            slider("Рост за связь", graphNodeDegreeSize, 0, 4, 0.2, v => graphNodeDegreeSize = v),
+            slider("Яркость связей", graphEdgeOpacity, 0, 1, 0.05, v => graphEdgeOpacity = v),
             ui.divider(),
-            ui.text("Forces", { size: 10, color: "text-weaker", w: "full" }),
-            ui.row({ align: "center", gap: 4, w: "full" }, [
-                ui.text("Gravity", { size: 11, color: "text-base", grow: 1, minW: 0, truncate: true }),
-                button("−", () => stepGraphGravity(-1), { key: "graph-gravity-minus", label: "Less gravity", variant: "ghost" }),
-                ui.text(String(graphGravity), { size: 11, color: "text-weak", w: 22, tabular: true, textAlign: "center" }),
-                button("+", () => stepGraphGravity(1), { key: "graph-gravity-plus", label: "More gravity", variant: "ghost" }),
-            ]),
-            ui.row({ align: "center", gap: 4, w: "full" }, [
-                ui.text("Repulsion", { size: 11, color: "text-base", grow: 1, minW: 0, truncate: true }),
-                button("−", () => stepGraphRepulsion(-1), { key: "graph-repel-minus", label: "Less repulsion", variant: "ghost" }),
-                ui.text(String(graphRepulsion), { size: 11, color: "text-weak", w: 22, tabular: true, textAlign: "center" }),
-                button("+", () => stepGraphRepulsion(1), { key: "graph-repel-plus", label: "More repulsion", variant: "ghost" }),
-            ]),
+            ui.text("Физика", { size: 12, weight: "semibold" }),
+            slider("К центру", graphGravity, 0, 20, 1, v => graphGravity = v, true),
+            slider("Отталкивание", graphRepulsion, 1, 40, 1, v => graphRepulsion = v, true),
+            slider("Сила связей", graphSpring, 0, 2, 0.1, v => graphSpring = v, true),
+            slider("Длина связей", graphDistance, 40, 300, 2, v => graphDistance = v, true),
             ui.divider(),
-            ui.text("Groups", { size: 10, color: "text-weaker", w: "full" }),
+            ui.text("Группы", { size: 12, weight: "semibold" }),
             ...(graphGroupsOf(data).length ? graphGroupsOf(data).map((group) => ui.row({
                 key: "graph-group-" + group.id, align: "center", gap: 4, w: "full",
             }, [
                 ui.box({ w: 8, h: 8, radius: 4, fill: group.color || "accent", shrink: false }),
                 ui.text(group.query, { size: 11, color: "text-base", grow: 1, minW: 0, truncate: true }),
                 button("×", () => removeGraphGroup(group.id), { label: "Remove group " + group.query, variant: "ghost" }),
-            ])) : [ui.text("No groups yet.", { size: 10, color: "text-weaker", w: "full" })]),
+            ])) : [ui.text("Нет групп", { size: 10, color: "text-weaker", w: "full" })]),
             ui.field({
                 key: "graph-group-query", editor: graphGroupQuery, label: "Group query",
-                placeholder: "Text or #tag", size: "small", w: "full", keys: ["Escape"],
+                placeholder: "Текст или #тег", size: "small", w: "full", keys: ["Escape"],
             }),
             ui.row({ align: "center", gap: 4, w: "full" }, [
                 ui.select({
@@ -5329,160 +5461,294 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
                     onChange: (event) => { graphGroupColor = event.value; changed.Fire(); },
                 }),
                 ui.spacer(),
-                button("Add", addGraphGroup, { key: "graph-group-add", label: "Add group", icon: "plus", variant: "neutral" }),
+                button("Добавить", addGraphGroup, { key: "graph-group-add", label: "Add group", icon: "plus", variant: "neutral" }),
             ]),
-            ui.text("Colors follow links. Groups override colors for matching titles or text.", {
+            ui.text("Цвет группы имеет приоритет над цветом кластера.", {
                 size: 10, color: "text-weaker", w: "full", wrap: true,
             }),
         ]);
     }
 
-    function renderGraph(graphWidth, viewHeight) {
+    function* buildGraph(data, scopeNow, ghosts, anchorId, rules, layoutKey, job) {
+        const graph = yield* parseGraphSteps(data.notes.filter(hasNote), scopeNow, ghosts, anchorId, graphLinks, false);
+        const { nodeInfo, edges } = graph;
+        const localNodes = graphNeighborhood(edges, graph.localNodes, anchorId ? graphDepth : 1);
+        const hasLocal = localNodes.size > 0;
+        const manual = new Map();
+        if (rules.length) for (const { note } of nodeInfo.values()) {
+            yield;
+            if (!note) continue;
+            const text = noteHaystack(note);
+            const rule = rules.find(g => text.includes(g.query.toLowerCase()));
+            if (rule) manual.set(note.id, { id: "manual:" + (rule.id || rule.query), color: rule.color });
+        }
+        if (job) { job.phase = "Размещаем узлы"; job.count = nodeInfo.size; }
+        const { group, layoutGroups, colors } = yield* graphClustersSteps(graph, manual, job?.autoColors ?? true);
+        const clustered = nodeInfo.size > 320;
+        const nodeGroups = clustered ? layoutGroups : group;
+        if (clustered) layoutKey += ":clusters-v1";
+        const fit = hasLocal || graphSimNodes.length !== graphSimMap.size || graphLayoutScope !== layoutKey;
+        const previous = graphLayoutScope === layoutKey ? graphSimMap : new Map();
+        const saved = graphLayouts.Get()?.[layoutKey];
+        const count = nodeInfo.size;
+        const spacing = 44 + Math.min(16, Math.sqrt(Math.max(1, count)) * 1.2);
+        const nextNodes = [];
+        const pending = [];
+        let index = 0;
+        for (const node of nodeInfo.values()) {
+            yield;
+            const old = previous.get(node.id);
+            if (old) {
+                nextNodes.push({ id: node.id, restored: !activity.active.has(old), x: old.x, y: old.y,
+                    vx: 0, vy: 0, fixed: false, group: nodeGroups.get(node.id) });
+            } else {
+                const position = graphPosition(saved, node.id);
+                if (position) {
+                    nextNodes.push({ id: node.id, restored: true, ...position, vx: 0, vy: 0, fixed: false, group: nodeGroups.get(node.id) });
+                } else {
+                    pending.push({ id: node.id, group: nodeGroups.get(node.id), index });
+                }
+            }
+            index++;
+        }
+        const spawned = clustered ? null : yield* graphSpawnPositionsSteps(pending, nextNodes, spacing);
+        for (const node of pending) {
+            yield;
+            let position = spawned?.get(node.id);
+            if (!clustered && !position) {
+                const seed = [...node.id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 628 / 100;
+                const angle = node.index * 2.399963229728653 + seed * 0.12;
+                let radius = spacing * Math.sqrt(node.index + 0.6);
+                let x = Math.cos(angle) * radius;
+                let y = Math.sin(angle) * radius * 0.85;
+                if (count <= 320 && nextNodes.length) {
+                    for (let guard = 0; guard < 16 && nextNodes.some((other) => Math.hypot(other.x - x, other.y - y) < spacing * 0.7); guard++) {
+                        radius *= 1.16;
+                        x = Math.cos(angle + guard * 0.35) * radius;
+                        y = Math.sin(angle + guard * 0.35) * radius * 0.85;
+                    }
+                }
+                position = { x, y };
+            }
+            nextNodes.push({ id: node.id, ...position, vx: 0, vy: 0, fixed: false, group: node.group });
+        }
+        if (clustered) yield* clusterLayoutSteps(nextNodes, graph.degrees);
+        const simEdges = hasLocal ? edges.filter((edge) => localNodes.has(edge.from) && localNodes.has(edge.to)) : edges;
+        const simDegrees = hasLocal ? new Map() : graph.degrees;
+        if (hasLocal) for (const edge of simEdges) {
+            yield;
+            simDegrees.set(edge.from, (simDegrees.get(edge.from) || 0) + 1);
+            simDegrees.set(edge.to, (simDegrees.get(edge.to) || 0) + 1);
+        }
+        const simNodes = hasLocal ? nextNodes.filter((node) => localNodes.has(node.id)) : nextNodes;
+        const byId = new Map(nextNodes.map(node => [node.id, node]));
+        const visible = hasLocal ? new Map(simNodes.map(node => [node.id, nodeInfo.get(node.id)])) : nodeInfo;
+        const result = { nodeInfo: visible, edges: simEdges, degrees: simDegrees, colors, manual, fit };
+        if (job && simNodes.length > 128) {
+            const shown = job.preview?.pages.nodes;
+            job.preview = { ...result, all: simNodes, byId, pages: graphPages(simNodes, simEdges, shown) };
+            job.phase = "Добавляем связи";
+        }
+        for (let pass = 0; pass < 3; pass++) {
+            const overlaps = yield* graphCollisionSteps(simNodes, simDegrees, 28, 1.4, 1);
+            if (!overlaps) break;
+            for (const node of simNodes) {
+                yield;
+                if (node.vx || node.vy) node.displaced = true;
+                node.x += node.vx;
+                node.y += node.vy;
+                node.vx = 0;
+                node.vy = 0;
+            }
+        }
+        for (const node of simNodes) node.links = [];
+        const forces = graphForces();
+        for (const edge of simEdges) {
+            yield;
+            const a = byId.get(edge.from), b = byId.get(edge.to);
+            if (!a || !b) continue;
+            const degree = Math.max(simDegrees.get(a.id), simDegrees.get(b.id));
+            const target = Math.min(forces.distanceDegreeLimit, (degree - 1) * forces.distanceDegreeStep);
+            const coupling = a.home === b.home ? 1 : 0.03;
+            const spring = forces.link * coupling / Math.pow(degree, forces.linkDegreePower);
+            // Rune rejects circular values on Array.push, even for internal physics data.
+            a.links.push({ otherId: b.id, target, spring });
+            b.links.push({ otherId: a.id, target, spring });
+        }
+        // Publish only a complete layout; a cancelled job never replaces the active simulation.
+        graphSimNodes = simNodes;
+        activity = graphActivity(simNodes);
+        if (graphSpring) for (const node of simNodes) {
+            if (node.restored) activity.relax(node, byId);
+        }
+        graphSimMap = byId;
+        graphLayoutScope = layoutKey;
+        graphSimDegrees = simDegrees;
+        graphHeat = activity.active.size ? 0.55 : 0;
+        return result;
+    }
+
+    function fitGraph(width, height, nodes = graphSimNodes) {
+        if (!nodes.length) return;
+        let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+        for (const node of nodes) {
+            left = Math.min(left, node.x);
+            right = Math.max(right, node.x);
+            top = Math.min(top, node.y);
+            bottom = Math.max(bottom, node.y);
+        }
+        graphZoom = Math.max(0.08, Math.min(1, (width - 64) / (right - left || 1), (height - 64) / (bottom - top || 1)));
+        graphPanX = -(left + right) * graphZoom / 2;
+        graphPanY = -(top + bottom) * graphZoom / 2;
+    }
+
+    function savedGraphPreview(data, scopeNow, layoutKey) {
+        const layouts = graphLayouts.Get();
+        if (!layouts?.[layoutKey] && !layouts?.[layoutKey + ":clusters-v1"]
+            && graphLayoutScope !== layoutKey && graphLayoutScope !== layoutKey + ":clusters-v1") return;
+        const list = graphNotes(data.notes.filter(hasNote), scopeNow);
+        if (list.length <= 128) return;
+        if (list.length > 320) layoutKey += ":clusters-v1";
+        const previous = graphLayoutScope === layoutKey ? graphSimMap : null;
+        const saved = layouts?.[layoutKey];
+        if (!previous && !saved) return;
+        const all = [], nodeInfo = new Map();
+        for (const note of list) {
+            const pos = previous?.get(note.id) || graphPosition(saved, note.id);
+            if (!pos) continue;
+            all.push({ id: note.id, x: pos.x, y: pos.y });
+            nodeInfo.set(note.id, { id: note.id, note, title: note.title || "Untitled note" });
+        }
+        if (!all.length) return;
+        return { all, nodeInfo, pages: graphPages(all, []), degrees: previous ? graphSimDegrees : new Map(),
+            manual: new Map(), colors: new Map(), fit: !previous || previous.size !== graphSimNodes.length };
+    }
+
+    async function loadGraph(job, data, scopeNow, ghosts, anchorId, rules, layoutKey) {
+        const current = () => !disposed && graphBuild === job && view === "graph" && job.revision === linkRevision;
+        await task.wait();
+        if (!current()) return;
+        try {
+            if (!anchorId) job.preview = savedGraphPreview(data, scopeNow, layoutKey);
+            if (job.preview) {
+                job.preview.pages.next();
+                changed.Fire();
+                await task.wait();
+                if (!current()) return;
+            }
+            saveGraphLayout();
+            let last = Date.now(), drew = false;
+            const result = await runSlices(buildGraph(data, scopeNow, ghosts, anchorId, rules, layoutKey, job),
+                () => drew ? task.wait() : task.wait(0.001), current, count => {
+                    drew = false;
+                    job.count = Math.max(job.count, count);
+                    if (!job.preview?.pages.next() && Date.now() - last < 80) return;
+                    last = Date.now();
+                    drew = true;
+                    changed.Fire();
+                }, 4096);
+            if (!current()) return;
+            if (job.preview?.byId) {
+                while (job.preview.pages.next()) {
+                    changed.Fire();
+                    await task.wait();
+                    if (!current()) return;
+                }
+                result.edges = job.preview.pages.edges;
+            }
+            job.result = result;
+        } catch (error) {
+            job.error = String(error.message || error);
+        }
+        job.preview = null;
+        if (current()) changed.Fire();
+    }
+
+    function renderGraph(appView, graphWidth, viewHeight) {
         const scopeNow = activeScope();
         const data = notes.Get();
         const anchorId = graphLocalOnly ? noteId : null;
-        if (!graphParseCache || graphParseCache.scope !== scopeNow || graphParseCache.showGhosts !== graphShowGhosts
-            || graphParseCache.anchorId !== anchorId) {
-            graphParseCache = parseGraph(data.notes.filter(hasNote), scopeNow, graphShowGhosts, anchorId);
+        const rules = graphRules(data);
+        const layoutKey = graphLayoutKey(scopeNow);
+        const ghosts = graphShowGhosts;
+        const key = JSON.stringify([layoutKey, linkRevision, ghosts, anchorId, rules, anchorId ? graphDepth : 0]);
+        if (graphBuild?.key !== key || (graphColors && graphBuild.autoColors === false)) {
+            cancelGraphDrag();
+            graphHover = null;
+            graphActive = false;
+            const job = graphBuild = { key, serial: ++graphFrame, revision: linkRevision, count: 0,
+                phase: "Читаем заметки", autoColors: graphColors };
+            task.spawn(() => loadGraph(job, data, scopeNow, ghosts, anchorId, rules, layoutKey));
         }
-        const { nodeInfo, edges, degrees, localNodes, signature } = graphParseCache;
-        const hasLocal = localNodes.size > 0;
-        const { group: nodeGroups, colors } = graphColors(graphParseCache, graphGroupsOf(data));
-        const layoutSignature = JSON.stringify([signature, [...nodeGroups]]);
-        if (!nodeInfo.size) {
-            saveGraphLayout();
-            graphSimNodes = [];
-            graphSimEdges = [];
-            graphSimMap = new Map();
-            graphSignature = "";
-            return ui.col({ key: "note-graph-empty", w: "full", grow: 1, minH: 0, align: "center", justify: "center" }, [
-                weak("No notes in this scope"),
-            ]);
-        }
+        const { result, preview, error } = graphBuild;
+        const loading = !result && !error;
+        const scene = result || preview;
+        const renderNodes = result ? graphSimNodes : preview?.pages.nodes || [];
+        const renderMap = result ? graphSimMap : preview?.byId;
+        const edges = result ? result.edges : preview?.pages.edges || [];
+        const { nodeInfo, degrees, colors } = scene || {};
         const columns = columnsOf(data);
-        const enteringGraph = !graphActive;
-        graphActive = true;
-        if (layoutSignature !== graphSignature) {
-            if (graphClock) {
-                try { task.cancel(graphClock); } catch {}
-                graphClock = undefined;
-            }
-            saveGraphLayout();
-            graphSignature = layoutSignature;
-            const layoutKey = graphLayoutKey(scopeNow);
-            const previous = graphLayoutScope === layoutKey ? graphSimMap : new Map();
-            const saved = graphLayouts.Get()?.[layoutKey];
-            const count = nodeInfo.size;
-            const spacing = 44 + Math.min(16, Math.sqrt(Math.max(1, count)) * 1.2);
-            const nextNodes = [];
-            let restored = 0;
-            let index = 0;
-            for (const node of nodeInfo.values()) {
-                const old = previous.get(node.id);
-                if (old) {
-                    restored++;
-                    nextNodes.push({ id: node.id, x: old.x, y: old.y, vx: 0, vy: 0, fixed: false, group: nodeGroups.get(node.id) });
-                } else {
-                    const position = graphPosition(saved, node.id);
-                    if (position) {
-                        restored++;
-                        nextNodes.push({ id: node.id, ...position, vx: 0, vy: 0, fixed: false, group: nodeGroups.get(node.id) });
-                    } else {
-                        const seed = [...node.id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 628 / 100;
-                        const angle = index * 2.399963229728653 + seed * 0.12;
-                        let radius = spacing * Math.sqrt(index + 0.6);
-                        let x = Math.cos(angle) * radius;
-                        let y = Math.sin(angle) * radius * 0.85;
-                        // Keep newly added nodes away from already placed ones.
-                        if (nextNodes.length) {
-                            for (let guard = 0; guard < 16 && nextNodes.some((other) => Math.hypot(other.x - x, other.y - y) < spacing * 0.7); guard++) {
-                                radius *= 1.16;
-                                x = Math.cos(angle + guard * 0.35) * radius;
-                                y = Math.sin(angle + guard * 0.35) * radius * 0.85;
-                            }
-                        }
-                        nextNodes.push({ id: node.id, x, y, vx: 0, vy: 0, fixed: false, group: nodeGroups.get(node.id) });
-                    }
-                }
-                index++;
-            }
-            graphSimNodes = hasLocal ? nextNodes.filter((node) => localNodes.has(node.id)) : nextNodes;
-            graphSimEdges = hasLocal ? edges.filter((edge) => localNodes.has(edge.from) && localNodes.has(edge.to)) : edges;
-            graphSimMap = new Map(nextNodes.map((node) => [node.id, node]));
-            graphLayoutScope = layoutKey;
-            graphSimDegrees = new Map();
-            for (const edge of graphSimEdges) {
-                graphSimDegrees.set(edge.from, (graphSimDegrees.get(edge.from) || 0) + 1);
-                graphSimDegrees.set(edge.to, (graphSimDegrees.get(edge.to) || 0) + 1);
-            }
-            // Start gently from the evenly spaced golden-angle layout; physics runs async in small frames.
-            graphHeat = restored === count ? 0 : 0.55;
-        } else if (graphNeedsSettle && graphHeat < 0.2) {
-            graphHeat = 0.35;
-            graphNeedsSettle = false;
-        }
-        if (graphHeat > 0.002) startGraphSim();
+        graphActive = !!result;
+        const drag = graphPointerDrag || graphDrag;
+        if (graphActive && graphHeat > 0.002) startGraphSim();
         const width = Math.max(260, graphWidth || 320);
         const height = Math.max(260, Math.round((viewHeight || 760) - 124));
         graphViewport = { width, height };
+        if (scene?.fit && !graphBuild.fitted) {
+            fitGraph(width, height, preview?.all);
+            graphBuild.fitted = true;
+        }
         graphNodeHits = [];
-        const centerX = width / 2 + graphPanX;
-        const centerY = height / 2 + graphPanY;
+        // Pan a padded layer; rebuild its coordinates only when the camera leaves the margin.
+        const margin = 96;
+        if (!graphBuild.camera) graphBuild.camera = { x: graphPanX, y: graphPanY };
+        const camera = graphBuild.camera;
+        if (Math.abs(graphPanX - camera.x) > margin || Math.abs(graphPanY - camera.y) > margin) {
+            camera.x = graphPanX;
+            camera.y = graphPanY;
+        }
+        const offsetX = graphPanX - camera.x, offsetY = graphPanY - camera.y;
+        const centerX = width / 2 + camera.x, centerY = height / 2 + camera.y;
         const zoom = graphZoom;
-        const nodeScale = Math.max(0.72, Math.min(1.5, Math.sqrt(zoom)));
-        const toScreen = (node) => ({ x: centerX + node.x * zoom, y: centerY + node.y * zoom });
-        const edgeBoxes = [];
-        const arrowSize = 7;
-        edges.forEach((edge) => {
-            const a = graphSimMap.get(edge.from);
-            const b = graphSimMap.get(edge.to);
-            if (!a || !b) return;
-            const pa = toScreen(a);
-            const pb = toScreen(b);
-            const dx = pb.x - pa.x;
-            const dy = pb.y - pa.y;
-            const length = Math.hypot(dx, dy);
-            if (length < 1) return;
-            const angle = Math.atan2(dy, dx);
-            const highlighted = edge.from === noteId || edge.to === noteId;
-            const localEdge = !hasLocal || (localNodes.has(edge.from) && localNodes.has(edge.to));
-            const color = highlighted ? "accent" : "status-info";
-            const opacity = graphEdgeOpacity * (highlighted ? 1 : localEdge ? 0.3 : 0.125);
-            edgeBoxes.push(ui.box({
-                key: "graph-edge-" + edge.from + "-" + edge.to,
-                pin: { left: (pa.x + pb.x) / 2 - length / 2, top: (pa.y + pb.y) / 2 - 0.5 },
-                w: length, h: 1, fill: color, rotate: angle * 180 / Math.PI, opacity,
-            }));
-            if (graphShowArrows) {
-                for (const side of [-1, 1]) {
-                    const a2 = angle + Math.PI + side * 0.45;
-                    const ax = pb.x + Math.cos(a2) * arrowSize;
-                    const ay = pb.y + Math.sin(a2) * arrowSize;
-                    const mx = (pb.x + ax) / 2;
-                    const my = (pb.y + ay) / 2;
-                    edgeBoxes.push(ui.box({
-                        key: "graph-arrow-" + edge.from + "-" + edge.to + "-" + side,
-                        pin: { left: mx - arrowSize / 2, top: my - 0.5 },
-                        w: arrowSize, h: 1, fill: color, rotate: Math.atan2(ay - pb.y, ax - pb.x) * 180 / Math.PI, opacity,
-                    }));
-                }
-            }
-        });
+        const nodeScale = nodeInfo?.size > 320 && zoom < 1 ? zoom : Math.max(0.72, Math.min(1.5, Math.sqrt(zoom)));
+        const moving = loading || (nodeInfo?.size > 320 && (!!drag || graphHeat > 0.002));
+        const frame = ++graphFrame;
+        const focus = graphActive ? drag?.id || graphHover : null;
+        const nearby = new Set();
+        if (focus) {
+            nearby.add(focus);
+            for (const link of renderMap.get(focus)?.links || []) nearby.add(link.otherId);
+        }
+        const showLabels = graphShowLabels && !moving;
+        const space = !loading && (showLabels || focus || (graphShowLabels && noteId)) ? graphLabelSpace() : null;
+        const labels = [];
         const nodeBoxes = [];
-        for (const info of nodeInfo.values()) {
-            const sim = graphSimMap.get(info.id);
-            if (!sim) continue;
-            const at = toScreen(sim);
-            const degree = degrees.get(info.id) || 0;
-            const radius = graphNodeRadius(degree, graphNodeSize, graphNodeDegreeSize, nodeScale, info.missing);
-            const active = !info.missing && info.id === noteId;
-            const dim = hasLocal && !localNodes.has(info.id);
-            const read = info.note ? readFade(info.note) : 0;
-            const column = info.note?.isTask ? columns.find((item) => item.id === noteColumn(info.note, columns)) : null;
-            const groupColor = colors.has(info.id) ? ui.hex(colors.get(info.id)) : null;
-            const fill = info.missing ? "bg-base" : groupColor || (active ? "accent" : (column && column.color) || "accent");
-            const hit = Math.max(radius * 2, 24);
-            graphNodeHits.push({ id: info.id, x: at.x, y: at.y, radius: Math.max(10, radius + 6), missing: info.missing });
+        for (const sim of renderNodes) {
+            const info = nodeInfo.get(sim.id);
+            const px = centerX + sim.x * zoom, py = centerY + sim.y * zoom;
+            // Keep exact simulation coordinates. Accumulate subpixel motion against the last painted point.
+            const defer = moving && sim.id !== focus && sim.zoom === zoom
+                && Math.abs(sim.sx - px) < 0.25 && Math.abs(sim.sy - py) < 0.25;
+            if (!defer && (sim.sx !== px || sim.sy !== py)) {
+                sim.sx = px;
+                sim.sy = py;
+                sim.zoom = zoom;
+                sim.frame = frame;
+            }
+            const degree = degrees.get(sim.id) || 0;
+            const radius = sim.radius = Math.max(1, graphNodeRadius(degree, graphNodeSize, graphNodeDegreeSize, nodeScale, info.missing));
+            const visible = drag?.id === sim.id || (sim.sx + radius >= -margin && sim.sx - radius <= width + margin
+                && sim.sy + radius >= -margin && sim.sy - radius <= height + margin);
+            if (sim.visible !== visible) sim.frame = frame;
+            sim.visible = visible;
+            if (!visible) continue;
+            const x = sim.sx + offsetX, y = sim.sy + offsetY;
+            if (x + 70 < 0 || x - 70 > width || y + radius + 20 < 0 || y - radius - 6 > height) continue;
+            const liveNote = previousById.get(info.id) || info.note;
+            const read = liveNote ? readFade(liveNote) : 0;
+            const hit = nodeInfo?.size > 320 ? 12 * Math.min(1, zoom) : 12;
+            graphNodeHits.push({ id: info.id, x, y, radius: Math.max(hit, radius + 3), missing: info.missing });
+            const at = { x, y };
             if (read > 0.01 && !info.missing) {
                 const ring = radius + 6;
                 const side = ring * 2;
@@ -5490,68 +5756,176 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
                 nodeBoxes.push(ui.box({
                     key: "graph-read-" + info.id, pin: { left: at.x - ring, top: at.y - ring }, w: side, h: side,
                     radius: edgeRadius, clip: edgeRadius, border: "accent", borderWidth: 1,
-                    opacity: dim ? read * 0.25 : read,
-                }, App.ReducedMotion() ? [] : readBorder(side, side)));
+                    opacity: read,
+                }, moving || App.ReducedMotion() ? [] : readBorder(side, side)));
             }
-            nodeBoxes.push(ui.col({
+            if (!space) continue;
+            if (showLabels) space(x - radius, y - radius, radius * 2, radius * 2, true);
+            const pinned = info.id === (focus || noteId);
+            if (pinned || (showLabels && (!focus || nearby.has(info.id)))) {
+                const opacity = pinned ? 1 : focus && nearby.size < 30 ? 0.9
+                    : Math.min(1, (zoom - graphTextFade + (degree >= 5 ? 0.55 : 0.2)) / 0.3);
+                if (opacity > 0) labels.push({ info, x, y, radius, degree, pinned, opacity });
+            }
+        }
+        labels.sort((a, b) => b.pinned - a.pinned || b.degree - a.degree);
+        for (const { info, x, y, radius, pinned, opacity } of labels) {
+            const w = Math.min(width - 8, pinned ? 320 : 156, 20 + info.title.length * 8);
+            const left = Math.max(4, Math.min(width - w - 4, x - w / 2));
+            let top = y + radius + 7;
+            if (top + 20 > height) top = y - radius - 27;
+            if (!space(left, top, w, 20, pinned)) continue;
+            nodeBoxes.push(ui.frame({
+                key: "graph-label-" + info.id, pin: { left, top }, w, h: 20,
+                direction: "row", align: "center", justify: "center", opacity,
+                ...(pinned ? { fill: "bg-base", radius: 5 } : {}),
+            }, [ui.text(info.title, {
+                size: pinned ? 13 : 12, w: "full", truncate: true, textAlign: "center",
+                color: pinned ? "text-strong" : info.missing ? "text-weaker" : "text-base",
+                weight: pinned ? "medium" : "regular",
+            })]));
+        }
+
+        // A sleeping batch keeps its native subtree. Hit testing and read indicators stay live.
+        const version = JSON.stringify([graphBuild.serial, width, height, zoom, noteId]);
+        function batches(kind, list, style, draw) {
+            const point = id => renderMap.get(id);
+            const layers = [];
+            for (let start = 0; start < list.length; start += 32) {
+                const end = Math.min(start + 32, list.length);
+                let last = 0, lit = false;
+                for (let i = start; i < end; i++) {
+                    const item = list[i];
+                    if (kind === "links") {
+                        last = Math.max(last, point(item.from).frame, point(item.to).frame);
+                        if (item.from === focus || item.to === focus) lit = true;
+                    } else {
+                        last = Math.max(last, item.frame);
+                        if (nearby.has(item.id)) lit = true;
+                    }
+                }
+                const id = "graph-" + kind + "-" + start;
+                const layer = appView.Memo(id, version + ":" + style + ":" + end + ":" + last + ":" + (lit ? focus : ""), () => {
+                    const boxes = [];
+                    for (let i = start; i < end; i++) draw(list[i], boxes, lit, point);
+                    return ui.box({ key: id, pin: { left: 0, top: 0, right: 0, bottom: 0 } }, boxes);
+                });
+                // Dim untouched batches as a whole so hovering a leaf only rebuilds its neighborhood.
+                layers.push(focus && !lit ? ui.box({
+                    key: id + "-dim", opacity: 0.23, pin: { left: 0, top: 0, right: 0, bottom: 0 },
+                }, [layer]) : layer);
+            }
+            return layers;
+        }
+        const arrowSize = 7;
+        const arrows = graphShowArrows && !moving;
+        function drawEdge(edge, boxes, lit, point) {
+            const a = point(edge.from), b = point(edge.to);
+            if (Math.max(a.sx, b.sx) < -margin - arrowSize || Math.min(a.sx, b.sx) > width + margin + arrowSize
+                || Math.max(a.sy, b.sy) < -margin - arrowSize || Math.min(a.sy, b.sy) > height + margin + arrowSize) return;
+            const dx = b.sx - a.sx;
+            const dy = b.sy - a.sy;
+            const length = Math.hypot(dx, dy);
+            if (length < 1) return;
+            const angle = Math.atan2(dy, dx);
+            const highlighted = edge.from === focus || edge.to === focus;
+            const color = highlighted ? "accent" : "text-weak";
+            const opacity = graphEdgeOpacity * (highlighted ? Math.min(1, 8 / Math.sqrt(nearby.size)) : lit ? 0.06 : 0.26);
+            boxes.push(ui.box({
+                key: "graph-edge-" + edge.from + "-" + edge.to,
+                pin: { left: (a.sx + b.sx) / 2 - length / 2, top: (a.sy + b.sy) / 2 - 0.5 },
+                w: length, h: 1, fill: color, rotate: angle * 180 / Math.PI, opacity,
+            }));
+            if ((arrows || (graphShowArrows && highlighted)) && length > a.radius + b.radius + arrowSize) {
+                const tipX = b.sx - dx * b.radius / length, tipY = b.sy - dy * b.radius / length;
+                for (const side of [-1, 1]) {
+                    const a2 = angle + Math.PI + side * 0.45;
+                    const ax = tipX + Math.cos(a2) * arrowSize;
+                    const ay = tipY + Math.sin(a2) * arrowSize;
+                    const mx = (tipX + ax) / 2;
+                    const my = (tipY + ay) / 2;
+                    boxes.push(ui.box({
+                        key: "graph-arrow-" + edge.from + "-" + edge.to + "-" + side,
+                        pin: { left: mx - arrowSize / 2, top: my - 0.5 },
+                        w: arrowSize, h: 1, fill: color, rotate: Math.atan2(ay - tipY, ax - tipX) * 180 / Math.PI, opacity,
+                    }));
+                }
+            }
+        }
+        function drawDot(sim, boxes, lit) {
+            if (!sim.visible) return;
+            const info = nodeInfo.get(sim.id);
+            const at = { x: sim.sx, y: sim.sy }, radius = sim.radius;
+            const active = !info.missing && info.id === noteId;
+            const liveNote = previousById.get(info.id) || info.note;
+            const column = liveNote?.isTask ? columns.find((item) => item.id === noteColumn(liveNote, columns)) : null;
+            const groupColor = (graphColors || scene.manual.has(info.id)) && colors.has(info.id) ? ui.hex(colors.get(info.id)) : null;
+            const fill = info.missing ? "bg-base" : info.id === focus ? "accent" : groupColor || (active ? "accent" : column?.color || "text-base");
+            if (!info.missing && !info.handlers) {
+                info.handlers = {
+                    keys: ["Enter", "Space"],
+                    onKey: () => openNote(info.id, "note"),
+                    onDrag: event => graphNodeGesture(event, info.id),
+                };
+            }
+            boxes.push(ui.col({
                 key: "graph-node-" + info.id,
-                pin: { left: at.x - hit / 2, top: at.y - hit / 2 }, w: hit, h: hit,
-                align: "center", justify: "center",
+                pin: { left: at.x - radius, top: at.y - radius }, w: radius * 2, h: radius * 2,
+                radius, fill,
+                border: info.missing ? "text-weak" : "accent", borderWidth: info.missing || active || (focus && nearby.has(info.id)) ? 1 : 0,
+                opacity: lit && !nearby.has(info.id) ? 0.23 : info.missing ? 0.65 : 1,
+                hover: info.missing ? undefined : active ? "accent" : "surface-hover", hoverTransition: 0.12,
                 cursor: info.missing ? "default" : "grab",
                 role: info.missing ? undefined : "button", focusable: !info.missing,
                 label: info.missing ? info.title + " (missing)" : info.title,
-                keys: info.missing ? undefined : ["Enter", "Space"],
-                onKey: info.missing ? undefined : () => openNote(info.id, "note"),
-                onDrag: info.missing ? undefined : (event) => graphNodeGesture(event, info.id),
-            }, [
-                ui.box({
-                    key: "graph-dot-" + info.id, w: radius * 2, h: radius * 2,
-                    radius, clip: radius, fill,
-                    border: info.missing ? "border-weak" : active ? "text-strong" : "border-base", borderWidth: 1,
-                    opacity: dim ? 0.22 : info.missing ? 0.65 : 1,
-                    hover: info.missing ? undefined : active ? "accent" : "surface-hover", hoverTransition: 0.12,
-                }),
-            ]));
-            if (graphShowLabels) {
-                nodeBoxes.push(ui.frame({
-                    key: "graph-label-" + info.id, pin: { left: at.x - 70, top: at.y + radius + 3 }, w: 140, h: 16,
-                    direction: "row", align: "center", justify: "center", opacity: dim ? 0.25 : 1,
-                }, [ui.text(info.title, {
-                    size: Math.round(11 * Math.min(1.2, nodeScale)), w: "full", truncate: true,
-                    textAlign: "center",
-                    color: dim || info.missing ? "text-weaker" : read > 0.01 ? "accent" : active ? "text-strong" : "text-base",
-                    weight: active || read > 0.01 ? "medium" : "regular",
-                })]));
-            }
+                ...info.handlers,
+            }, []));
         }
+        const linkStyle = [graphEdgeOpacity, arrows, graphShowArrows, graphNodeSize, graphNodeDegreeSize];
+        const nodeStyle = [graphNodeSize, graphNodeDegreeSize, graphColors, notes.Version()];
+        const edgeBoxes = graphEdgeOpacity ? batches("links", edges, linkStyle, drawEdge) : [];
+        const dots = batches("dots", renderNodes, nodeStyle, drawDot);
         return ui.col({ key: "note-graph-wrap", w: "full", grow: 1, minH: 0, gap: 0 }, [
             ui.row({ key: "graph-tools", align: "center", gap: 4, pad: 6, w: "full", wrap: true }, [
-                ui.text(nodeInfo.size + (nodeInfo.size === 1 ? " node · " : " nodes · ") + edges.length + (edges.length === 1 ? " link" : " links"), {
+                ...(noteId || graphLocalOnly ? [button(graphLocalOnly ? "Весь граф" : "Локальный", () => {
+                    graphLocalOnly = !graphLocalOnly;
+                    changed.Fire();
+                }, { key: "graph-local", variant: "ghost", pressed: graphLocalOnly })] : []),
+                ui.text(loading ? (renderNodes.length
+                    ? "Узлов: " + renderNodes.length + " / " + nodeInfo.size + "  ·  Связей: " + edges.length
+                    : graphBuild.phase + "…")
+                    : "Узлов: " + renderNodes.length + "  ·  Связей: " + edges.length, {
                     key: "graph-count", grow: 1, minW: 0, truncate: true, size: 11, color: "text-weaker",
                 }),
-                button("−", () => zoomGraph(-0.2), { label: "Zoom out", variant: "ghost" }),
+                button("−", () => zoomGraph(0.8), { label: "Zoom out", variant: "ghost" }),
                 ui.text(Math.round(graphZoom * 100) + "%", { size: 10, color: "text-weaker", tabular: true }),
-                button("+", () => zoomGraph(0.2), { label: "Zoom in", variant: "ghost" }),
-                button("Reset", () => { graphZoom = 1; graphPanX = 0; graphPanY = 0; changed.Fire(); }, { variant: "ghost" }),
-                button("Settings", () => { graphSettingsOpen = !graphSettingsOpen; changed.Fire(); }, {
+                button("+", () => zoomGraph(1.25), { label: "Zoom in", variant: "ghost" }),
+                button("Вписать", () => { fitGraph(width, height, preview?.all); changed.Fire(); }, { variant: "ghost", disabled: !renderNodes.length }),
+                button("1:1", () => { graphBuild.fitted = true; graphZoom = 1; graphPanX = 0; graphPanY = 0; changed.Fire(); }, { variant: "ghost" }),
+                button("Настройки", () => { graphSettingsOpen = !graphSettingsOpen; changed.Fire(); }, {
                     key: "graph-settings", label: "Graph settings", icon: "settings-gear", pressed: graphSettingsOpen,
                 }),
             ]),
             ui.divider(),
             ui.frame({
-                key: "note-graph", direction: "box", w: "full", grow: 1, minH: 220, shrink: false,
+                key: "note-graph", onHover: event => {
+                    if (!event.entered && graphHover) { graphHover = null; changed.Fire(); }
+                }, direction: "box", w: "full", grow: 1, minH: 220, shrink: false,
                 fill: "bg-base", clip: true,
             }, [
-                ...(nodeInfo.size ? [
+                ...(renderNodes.length ? [
                     ui.col({
                         key: "graph-bg", pin: { left: 0, top: 0, right: 0, bottom: 0 },
                         fill: "bg-base", onDrag: graphPanGesture,
                     }, []),
-                    ...edgeBoxes,
+                    ui.box({
+                        key: "graph-world", pin: { left: offsetX, top: offsetY }, w: width, h: height, clip: false,
+                    }, [...edgeBoxes, ...dots]),
                     ...nodeBoxes,
                     ...(graphSurfaceImage() ? [ui.surface({
                         key: "graph-surface", image: graphSurfaceImage(), fit: "fill",
                         pin: { left: 0, top: 0, right: 0, bottom: 0 },
+                        onKeyDown: graphKey,
                         onScroll: graphWheel,
                         onPointerDown: graphPointerDown,
                         onPointerMove: graphPointerMove,
@@ -5559,26 +5933,35 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
                     })] : []),
                 ] : [
                     ui.col({ key: "graph-local-empty", w: "full", h: "full", align: "center", justify: "center" }, [
-                        weak("Open a note to see its local graph"),
+                        ...(error ? [weak(error), button("Повторить", () => { graphBuild = null; changed.Fire(); })]
+                            : [weak(loading ? (graphBuild.count ? "Обработано заметок: " + graphBuild.count : "Открываем граф…") : "Нет заметок для отображения")]),
                     ]),
                 ]),
             ]),
         ]);
     }
 
-    const dbView = createDbView({
-        ui, button, weak, formatBytes, toggleDbDetails, I18n, storage,
-        getState: () => ({ dbOverview, dbOverviewLoading, dbOverviewError, dbReindexing, dbDetailsOpen, indexProgress }),
-        loadDbOverview, searchEditor: ctx.CreateEditor(), embeddings, changed, runDbIndex, toolOverlay, visitRead, toolReads,
-        readGlow, readFade, readTint, readOverlay,
-        chooseDbPageSize, chooseDbSearchLimit,
-    });
-    function renderDbDetails(info) { return dbView.renderDbDetails(info); }
-    function renderDbOverview(width) { return dbView.renderDbOverview(width); }
+    let databaseView;
+    function dbView() {
+        if (!databaseView) databaseView = createDbView({
+            ui, button, weak, formatBytes, toggleDbDetails, I18n, storage,
+            getState: () => ({ dbOverview, dbOverviewLoading, dbOverviewError, dbReindexing, dbDetailsOpen, indexProgress }),
+            loadDbOverview, searchEditor: ctx.CreateEditor(), embeddings, changed, runDbIndex, toolOverlay, visitRead, toolReads,
+            readGlow, readFade, readTint, readOverlay,
+            chooseDbPageSize, chooseDbSearchLimit,
+        });
+        return databaseView;
+    }
+    function renderDbDetails(info) { return dbView().renderDbDetails(info); }
+    function renderDbOverview(width) { return dbView().renderDbOverview(width); }
 
     function render(appView, props) {
-        if (props.active !== false) syncSession(props);
+        if (props.active !== false) {
+            openWorkspace();
+            syncSession(props);
+        }
         changed.Version();
+        if (storage.statusInfo().status === "connecting") return weak("Открытие Kvasir…");
         const width = props.width || 420;
         const viewHeight = props.height || 760;
         const treeWidth = Math.min(Math.max(180, width - (inspectorOpen && width >= 860 ? 560 : 320)),
@@ -5786,14 +6169,14 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
                     : boardMode === "roadmap" ? renderRoadmap(boardWidth) : renderKanban(viewHeight),
             ]);
         } else if (mainWidth && graph) {
-            main = renderGraph(mainWidth, viewHeight);
+            main = renderGraph(appView, mainWidth, viewHeight);
         } else if (mainWidth) {
             main = renderDbOverview(mainWidth);
         }
         const side = fields ? renderFieldSettings()
             : settings ? renderGraphSettings()
             : database ? renderDbDetails(dbOverview)
-            : showNote ? appView.Memo("note-sidebar", [note.id, notes.Version(), preview, detailMode, taskExpanded, editingTask?.key].join(":"), () =>
+            : showNote ? appView.Memo("note-sidebar", [note.id, notes.Version(), !!linkBuild?.result, linkBuild?.error, preview, detailMode, taskExpanded, editingTask?.key].join(":"), () =>
                 ui.col({ key: "note-sidebar", w: "full", h: "full", minH: 0, pad: 12, gap: 8 }, [
                     detailMode === "task" && note.isTask ? renderTask(note, true) : renderNote(note, true),
                 ])
@@ -5846,7 +6229,8 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         id: "note",
         priority: 10,
         match: (link) => /^(?:kvasir|notes):/.test(link.href),
-        open: (link) => {
+        open: async (link) => {
+            await ensureStorage();
             const raw = link.href.slice(link.href.indexOf(":") + 1);
             const hash = raw.indexOf("#");
             const id = linkId(hash >= 0 ? raw.slice(0, hash) : raw);
@@ -5886,8 +6270,8 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     });
     ctx.AddPanel({
         id: "main", title: "Kvasir", icon: "kvasir-line", width: 420, render,
-        onFocus: (props) => { syncSession(props); refreshReadClock(); },
-        onClose: () => { flush(); saveGraphLayout(); stopReadClock(); sessionDirectory = undefined; },
+        onFocus: (props) => { openWorkspace(); syncSession(props); refreshReadClock(); },
+        onClose: () => { cancelGraphDrag(); graphActive = false; if (!graphBuild?.result) graphBuild = null; flush(); saveGraphLayout(); stopReadClock(); sessionDirectory = undefined; },
     });
     ctx.AddCommand({
         id: "open", title: "Kvasir: Open", slash: { name: "kvasir" }, requiresSession: true,
@@ -6130,6 +6514,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
     }
 
     function renderStorageSettings() {
+        ensureStorage();
         const draft = ensureStorageDraft();
         if (!storageDefaults && !storageDefaultsLoading) void loadStorageDefaults();
         const info = storage.statusInfo();
@@ -6200,6 +6585,14 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
             ]),
             section("Embeddings", [
                 ui.settingsRow({
+                    id: "openrouter-diagnostics", title: "Network diagnostics",
+                    description: "Log safe OpenRouter request details (no API key or note text).",
+                }, ui.switch({
+                    checked: storage.settings().openRouterDiagnostics === true,
+                    label: "Network diagnostics",
+                    onChange: event => storage.setOpenRouterDiagnostics(!!event.checked),
+                })),
+                ui.settingsRow({
                     id: "embedding-provider", title: "Provider",
                     description: remote ? "Qwen3-Embedding-8B" : "EmbeddingGemma 300M · on device",
                 }, ui.select({
@@ -6252,7 +6645,7 @@ let kanbanPreviewTarget = { x: 0, y: 0 };
         id: "notes", title: "Kvasir", icon: "kvasir-line", entries: [
             agentSetting,
             { id: "storage-state", title: "Vault", keywords: "folders storage tasks index" },
-            { id: "embedding-provider", title: "Embedding provider", keywords: "OpenRouter API key Qwen3-Embedding-8B EmbeddingGemma" },
+            { id: "embedding-provider", title: "Embedding provider", keywords: "OpenRouter API key Qwen3-Embedding-8B EmbeddingGemma diagnostics network" },
         ],
         render: (appView) => appView.Memo("notes-settings", [
             toolsEnabled.Version(), storageTick.Version(),

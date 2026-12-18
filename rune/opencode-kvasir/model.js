@@ -192,7 +192,7 @@ function initialNotes() {
 function initialStorageSettings() {
     return {
         version: 2, mode: "vault", vaultId: null, vaultPath: null, tasksPath: null, indexPath: null,
-        bindings: {}, agentTools: true, embeddingProvider: "local",
+        bindings: {}, agentTools: true, embeddingProvider: "local", openRouterDiagnostics: false,
     };
 }
 

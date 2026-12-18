@@ -276,7 +276,7 @@ async function databaseSummaries() {
 
 type IndexProgress = (state: { scope: string; done: number; total: number; chunks: number; pending: number; batch: number }) => void;
 
-export async function syncNotes(notes: NotePayload[], force = false, options: { progress?: IndexProgress; delta?: boolean; summary?: boolean; removed?: { id: string; project?: string | null }[]; forceEmbeddings?: boolean; scopeKeys?: string[] } = {}) {
+export async function syncNotes(notes: NotePayload[], force = false, options: { progress?: IndexProgress; delta?: boolean; summary?: boolean; removed?: { id: string; project?: string | null }[]; forceEmbeddings?: boolean; scopeKeys?: string[]; diagnostics?: boolean } = {}) {
     const delta = options.delta === true;
     const selectedScopes = Array.isArray(options.scopeKeys) ? new Set(options.scopeKeys.map(String)) : null;
     if (!delta) summaryCache.clear();
@@ -437,7 +437,7 @@ export async function syncNotes(notes: NotePayload[], force = false, options: { 
             // Report large sources between requests; commit complete records together.
             for (let start = 0; start < missing.length; start += 16) {
                 const docs = missing.slice(start, start + 16);
-                const embedded = await embedDocuments(docs.map((item) => ({ text: item.text })));
+                const embedded = await embedDocuments(docs.map((item) => ({ text: item.text })), options.diagnostics === true, { completed: start, total: missing.length });
                 for (let i = 0; i < embedded.length; i++) vectors[docs[i].flat] = embedded[i];
                 if (start + 16 < missing.length) report(Math.min(start + 16, missing.length), missing.length);
             }
@@ -508,9 +508,9 @@ export async function syncNotes(notes: NotePayload[], force = false, options: { 
     };
 }
 
-export async function reindexNotes(notes: NotePayload[], progress?: IndexProgress, options: { forceEmbeddings?: boolean; scopeKeys?: string[] } = {}) {
+export async function reindexNotes(notes: NotePayload[], progress?: IndexProgress, options: { forceEmbeddings?: boolean; scopeKeys?: string[]; diagnostics?: boolean } = {}) {
     summaryCache.clear();
-    const result = await syncNotes(notes, true, { progress, forceEmbeddings: options.forceEmbeddings, scopeKeys: options.scopeKeys });
+    const result = await syncNotes(notes, true, { progress, forceEmbeddings: options.forceEmbeddings, scopeKeys: options.scopeKeys, diagnostics: options.diagnostics });
     return { ...result, added: result.added + result.updated, updated: 0 };
 }
 
@@ -597,6 +597,7 @@ export async function searchNotes(params: {
     scope_keys?: string[];
     folder_id?: string;
     is_task?: boolean;
+    diagnostics?: boolean;
 }) {
     const query = String(params.query || "").trim();
     if (!query) throw new Error("Query is required.");
@@ -617,7 +618,7 @@ export async function searchNotes(params: {
     const embedTimeout = Number(process.env.NOTES_SEARCH_EMBED_TIMEOUT_MS) || (modelInfo().model === QWEN ? 32000 : 2000);
     let timer: any;
     try {
-        const embed = embedQuery(query).then(
+        const embed = embedQuery(query, params.diagnostics === true).then(
             (vector) => ({ vector }),
             (error) => ({ error }),
         );
